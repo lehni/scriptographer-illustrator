@@ -173,6 +173,12 @@ fn encode(view: View, pixels: &Pixels) -> Option<Drawn> {
     let right = (0..width)
         .rev()
         .find(|&x| (top..=bottom).any(|y| alpha(x, y) != 0))?;
+    // Whole points, so the image sits exactly where it was drawn and doesn't shift by a pixel as
+    // what's drawn changes:
+    let step = (view.pixel_ratio.round() as usize).max(1);
+    let (left, top) = (left - left % step, top - top % step);
+    let right = ((right / step + 1) * step).min(width) - 1;
+    let bottom = ((bottom / step + 1) * step).min(height) - 1;
     // Straight alpha, as PNGs have it:
     let mut samples = Vec::with_capacity((right - left + 1) * (bottom - top + 1) * 4);
     for y in top..=bottom {
