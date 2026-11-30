@@ -139,6 +139,28 @@ impl Overlay {
         had || !self.drawn.is_empty()
     }
 
+    /// Where what's shown goes in the view, in its points: `[left, top, right, bottom]` each, as
+    /// Illustrator draws it for the current document.
+    pub fn rects(&self) -> Vec<[i32; 4]> {
+        if self
+            .drawn_for
+            .is_none_or(|(document, _)| document != self.current_document())
+        {
+            return Vec::new();
+        }
+        self.drawn
+            .iter()
+            .map(|drawn| {
+                [
+                    drawn.rect.left,
+                    drawn.rect.top,
+                    drawn.rect.right,
+                    drawn.rect.bottom,
+                ]
+            })
+            .collect()
+    }
+
     /// Has Illustrator draw the overlay again, which it may do right away.
     pub fn invalidate(&self) {
         let Some((_, view)) = self.drawn_for else {

@@ -153,6 +153,8 @@ fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sd
             destroy_panels();
         } else if kind == sdk::kAIUIBrightnessChangedNotifier {
             repaint();
+        } else if kind == sdk::kAIArtSelectionChangedNotifier {
+            document_changed();
         }
     } else if caller == sdk::kCallerAIMenu && selector == sdk::kSelectorAIGoMenuItem {
         // SAFETY: menu messages come with a menu message.
@@ -245,6 +247,11 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             sdk::kAIApplicationShutdownNotifier,
         ),
         (c"Scriptographer Theme", sdk::kAIUIBrightnessChangedNotifier),
+        // Sent for changes of the artwork too, unlike the document's own notifier:
+        (
+            c"Scriptographer Artwork",
+            sdk::kAIArtSelectionChangedNotifier,
+        ),
     ] {
         let mut handle = std::ptr::null_mut();
         check(call!(notifier.AddNotifier(
@@ -583,6 +590,10 @@ fn start_ticker(
 
 /// Each tick: the scripts' timers that are due.
 fn tick() {
+    // The effects Illustrator asked for while the console was busy:
+    if effects::has_deferred() {
+        give_effects();
+    }
     let console =
         PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));
     let ran = console.is_some_and(|console| {
@@ -594,6 +605,18 @@ fn tick() {
     });
     if ran {
         after_console();
+    }
+}
+
+/// The user changed the document, with Illustrator's tools or the scripts: what the scripts draw
+/// over it follows, unless a script runs, which draws it again when it's done.
+fn document_changed() {
+    let console =
+        PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));
+    if let Some(console) = console
+        && let Ok(mut console) = console.try_borrow_mut()
+    {
+        console.reload_overlay();
     }
 }
 

@@ -87,6 +87,11 @@ fn run_test(control: &mut Control, source: &str) -> Result<(), String> {
                 }
             }
             "jsx" => last = jsx(&block)?,
+            // How many images the overlay shows of what the scripts drew:
+            "overlay" => {
+                let rects = control.call(json!({ "method": "overlay" }))?;
+                last = rects.as_array().map_or(0, Vec::len).to_string();
+            }
             // One event a line: `down 10 20`, `drag 30 40 shift`, `select`:
             "tool" => {
                 let mut output = Vec::new();

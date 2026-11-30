@@ -9,7 +9,8 @@
 //! printed; `{"method": "tool", "event": …, "point": [x, y], "modifiers": […]}` gives the tool
 //! script what the user does with its tool (`select`, `deselect`, `down`, `drag`, `move`, `up`),
 //! at a point in Paper.js's coordinates with the keys held (`shift`, `control`, `alt`, `meta`),
-//! and gives what it printed.
+//! and gives what it printed; `overlay` gives where the overlay shows what the scripts' draw
+//! handlers drew, as `[left, top, right, bottom]` in the view's points.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -136,6 +137,11 @@ fn handle(console: &mut Console, request: &Value) -> Result<Value, String> {
             let _context = console.context();
             console.tool_event(event);
             Ok(Value::String(console.output_since(start).join("\n")))
+        }
+        Some("overlay") => {
+            // The current document is only known in Illustrator's context:
+            let _context = console.context();
+            Ok(json!(console.overlay_rects()))
         }
         Some(other) => Err(format!("unknown method {other}")),
         None => Err("no method".into()),

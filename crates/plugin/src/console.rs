@@ -280,6 +280,25 @@ impl Console {
         script.apply_effect(kind, parameters, art, &mut self.lines)
     }
 
+    /// Draws the scripts' draw handlers again, with what changed in the document since they last
+    /// read it.
+    pub fn reload_overlay(&mut self) {
+        for script in &mut self.scripts {
+            if let Err(error) = script.reload() {
+                self.lines.push(Line::Error(error.to_string()));
+            }
+        }
+        self.redraw_overlay();
+    }
+
+    /// Where the overlay shows what the draw handlers drew, as [`Overlay::rects`] gives it.
+    pub fn overlay_rects(&self) -> Vec<[i32; 4]> {
+        self.overlay
+            .as_ref()
+            .and_then(|overlay| overlay.try_borrow().ok().map(|overlay| overlay.rects()))
+            .unwrap_or_default()
+    }
+
     /// Draws the scripts' draw handlers again for the current view.
     pub fn redraw_overlay(&mut self) {
         let Some(overlay) = self.overlay.clone() else {

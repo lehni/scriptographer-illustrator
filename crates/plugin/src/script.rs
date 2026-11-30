@@ -161,6 +161,11 @@ impl Script {
         }
     }
 
+    /// Reads again what changed in the document since it last did.
+    pub fn reload(&mut self) -> Result<(), Error> {
+        bridge::refresh(&mut self.runtime, &self.scope)
+    }
+
     /// What its items' draw handlers draw for `view`.
     pub fn draw_overlay(&mut self, view: View) -> Result<Option<Pixels>, Error> {
         // The current document's project, which may not be the one the script last worked on:
