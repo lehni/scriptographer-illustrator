@@ -35,6 +35,8 @@ pub struct Bridge {
     /// The script effects the write-back gives art, which Illustrator draws right away by running
     /// the scripts: given once the run that wrote them is over.
     pub pending_effects: Vec<(sdk::AIArtHandle, Vec<serde_json::Value>)>,
+    /// The size of the projects' views: the scope's first project's, as later ones may be gone.
+    size: Option<Handle>,
 }
 
 /// An open document's project, which stays as long as the document, so the items scripts keep stay
@@ -87,6 +89,7 @@ pub fn install(
         host: Some(host),
         documents: Vec::new(),
         pending_effects: Vec::new(),
+        size: None,
     });
     let natives = crate::effects::natives(runtime.engine())?;
     runtime.add_natives("effects", natives)?;
@@ -132,26 +135,26 @@ pub fn refresh(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<(), E
         }
         stale => {
             // A new document, or one whose layers changed: a new project over it.
-            let project = runtime.engine().with_call(|call| {
-                let current = object(call, scope.handle(), "project")?;
-                let view = object(call, &current, "view")?;
-                let size = call.get(&view, "viewSize")?;
+            let size = with(runtime, |bridge| bridge.size.clone()).flatten();
+            let (project, size) = runtime.engine().with_call(|call| {
+                let size = match size {
+                    Some(size) => size,
+                    None => {
+                        let current = object(call, scope.handle(), "project")?;
+                        let view = object(call, &current, "view")?;
+                        object(call, &view, "viewSize")?
+                    }
+                };
                 let constructor = object(call, &paper, "Project")?;
-                let project = handle(call.construct(&constructor, &[size])?, "Project")?;
+                let copy = method(call, &size, "clone", &[])?;
+                let project = handle(call.construct(&constructor, &[copy])?, "Project")?;
                 if let Some((old, _)) = &stale {
                     method(call, old, "remove", &[])?;
                 }
-                // Its host knows its document, for the host functions:
-                let object_class = object(call, &global, "Object")?;
-                let own = handle(
-                    method(call, &object_class, "create", &[Value::Js(host.clone())])?,
-                    "host",
-                )?;
-                call.set(&own, "document", &Value::Number(document as usize as f64))?;
-                call.set(&project, "host", &Value::Js(own))?;
-                call.set(&project, "trackChanges", &Value::Bool(true))?;
-                Ok(project)
+                Ok((project, size))
             })?;
+            with(runtime, |bridge| bridge.size = Some(size));
+            // The document's keys are there before its host gives the project its layers:
             with(runtime, |bridge| {
                 bridge.documents.retain(|d| d.document != document);
                 bridge.documents.push(Document {
@@ -161,6 +164,17 @@ pub fn refresh(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<(), E
                     timestamp: None,
                 });
             });
+            runtime.engine().with_call(|call| {
+                // Its host knows its document, for the host functions:
+                let object_class = object(call, &global, "Object")?;
+                let own = handle(
+                    method(call, &object_class, "create", &[Value::Js(host.clone())])?,
+                    "host",
+                )?;
+                call.set(&own, "document", &Value::Number(document as usize as f64))?;
+                call.set(&project, "host", &Value::Js(own))?;
+                call.set(&project, "trackChanges", &Value::Bool(true))
+            })?;
             project
         }
     };

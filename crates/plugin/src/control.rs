@@ -14,7 +14,7 @@ use illustrator_sdk as sdk;
 use serde_json::{Value, json};
 
 use crate::console::Console;
-use crate::suites::{Suites, call, check, error_name};
+use crate::suites::{OptionalSuite, Suites, call, check, error_name};
 use crate::unicode::UnicodeString;
 
 pub struct Control {
@@ -117,14 +117,25 @@ fn handle(suites: &Suites, console: &mut Console, request: &Value) -> Result<Val
             Ok(Value::Null)
         }
         Some("closeDocument") => {
-            let (document_suite, list) = (suites.document, suites.document_list);
-            let mut document = std::ptr::null_mut();
-            check(call!(document_suite.GetDocument(&mut document)))
-                .map_err(|_| "closeDocument: no document")?;
-            // Closed without asking to save it:
-            call!(document_suite.SetDocumentModified(0));
-            check(call!(list.Close(document)))
+            // Illustrator's own close, told not to save, which doesn't ask:
+            let actions = OptionalSuite::<sdk::AIActionManagerSuite>::acquire(
+                suites.basic,
+                sdk::kAIActionManagerSuite,
+                sdk::kAIActionManagerSuiteVersion,
+            )
+            .ok_or("closeDocument: no action manager")?;
+            let manager = actions.suite;
+            let mut parameters = std::ptr::null_mut();
+            check(call!(manager.AINewActionParamValue(&mut parameters)))
                 .map_err(|error| format!("closeDocument: {}", error_name(error)))?;
+            call!(manager.AIActionSetBoolean(parameters, u32::from_be_bytes(*b"save"), 0));
+            let closed = call!(manager.PlayActionEvent(
+                sdk::kAICloseDocumentAction.as_ptr(),
+                sdk::_ActionDialogStatus_kDialogOff,
+                parameters
+            ));
+            call!(manager.AIDeleteActionParamValue(parameters));
+            check(closed).map_err(|error| format!("closeDocument: {}", error_name(error)))?;
             Ok(Value::Null)
         }
         Some(other) => Err(format!("unknown method {other}")),

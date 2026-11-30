@@ -98,6 +98,11 @@ impl Panel {
         self.view.request_repaint(0.0);
     }
 
+    /// Illustrator's panel.
+    pub fn raw(&self) -> sdk::AIPanelRef {
+        self.panel
+    }
+
     /// Whether this is Illustrator's panel `panel`.
     pub fn is(&self, panel: sdk::AIPanelRef) -> bool {
         self.panel == panel
@@ -172,4 +177,16 @@ impl Panel {
         self.view.removeFromSuperview();
         call!(panel_suite.Destroy(self.panel));
     }
+}
+
+/// Makes `panel` `size` points large, its least and preferred size too, as palettes are.
+pub fn fit(suites: &Suites, panel: sdk::AIPanelRef, size: egui::Vec2) {
+    let panel_suite = suites.panel;
+    let size = sdk::AISize {
+        width: size.x.ceil().into(),
+        height: size.y.ceil().into(),
+    };
+    call!(panel_suite.SetMinimumSize(panel, &size));
+    call!(panel_suite.SetPreferredSizes(panel, &size));
+    call!(panel_suite.SetSize(panel, &size));
 }

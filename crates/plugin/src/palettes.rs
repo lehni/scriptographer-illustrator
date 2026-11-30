@@ -36,6 +36,10 @@ struct View {
 struct State {
     /// The palette's script and its id in the script's runtime; none once it's closed.
     id: Option<(u64, u64)>,
+    /// The palette's panel, once made, which takes the size of its components, as the original
+    /// Scriptographer's palettes did.
+    panel: sdk::AIPanelRef,
+    size: Option<egui::Vec2>,
     components: Vec<Value>,
     values: Map<String, Value>,
 }
@@ -63,10 +67,13 @@ impl Palettes {
                 .filter_map(|c| Some((c["name"].as_str()?.to_owned(), c["value"].clone())))
                 .collect();
             if let Some(view) = self.views.iter().find(|view| view.title == title) {
+                let panel = view.state.borrow().panel;
                 *view.state.borrow_mut() = State {
                     id: Some(id),
                     components,
                     values,
+                    panel,
+                    size: None,
                 };
                 set_menu(suites, &view.panel, &view.state.borrow().components);
                 view.panel.show(suites);
@@ -77,6 +84,8 @@ impl Palettes {
                 id: Some(id),
                 components,
                 values,
+                panel: std::ptr::null_mut(),
+                size: None,
             }));
             let ui = palette_ui(*suites, console.clone(), state.clone());
             match Panel::create(
@@ -88,6 +97,7 @@ impl Palettes {
             ) {
                 Ok(panel) => {
                     panel.on_closed(suites, closed);
+                    state.borrow_mut().panel = panel.raw();
                     set_menu(suites, &panel, &state.borrow().components);
                     self.views.push(View {
                         title,
@@ -186,8 +196,11 @@ fn palette_ui(
                 id,
                 components,
                 values,
+                panel,
+                size,
             } = &mut *state;
             let layout = Layout::new(ui, components);
+            let mut content = egui::Vec2::ZERO;
             egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
                 for c in components.iter() {
                     let Some(name) = c["name"].as_str() else {
@@ -204,7 +217,14 @@ fn palette_ui(
                         None => {}
                     }
                 }
+                content = ui.min_rect().size();
             });
+            // The panel as large as its components and their margins:
+            let fitting = content + egui::vec2(16.0, 16.0);
+            if !panel.is_null() && *size != Some(fitting) {
+                *size = Some(fitting);
+                crate::panel::fit(&suites, *panel, fitting);
+            }
             *id
         };
         let Some(id) = id.filter(|_| !events.is_empty()) else {

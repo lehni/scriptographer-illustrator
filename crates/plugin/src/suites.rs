@@ -156,6 +156,11 @@ pub struct OptionalSuite<T: 'static> {
 }
 
 impl<T> OptionalSuite<T> {
+    /// The version Illustrator had.
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
     pub fn acquire(
         basic: &'static sdk::SPBasicSuite,
         name: &'static CStr,

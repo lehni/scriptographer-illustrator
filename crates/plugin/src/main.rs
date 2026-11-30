@@ -527,13 +527,20 @@ fn start_ticker(
     )?;
     let timer_suite = timer.suite;
     let mut handle = std::ptr::null_mut();
-    check(call!(timer_suite.AddTimer(
-        plugin,
-        c"Scriptographer".as_ptr(),
-        1,
-        &mut handle
-    )))
-    .ok()?;
+    let name = c"Scriptographer".as_ptr();
+    // What the scripts change in its ticks is undoable, where Illustrator has the option:
+    let added = if timer.version() >= sdk::kAITimerSuiteVersion {
+        call!(timer_suite.AddTimerWithOptions(
+            plugin,
+            name,
+            1,
+            sdk::AITimerOptions_kAITimerOptionUndoableContext,
+            &mut handle
+        ))
+    } else {
+        call!(timer_suite.AddTimer(plugin, name, 1, &mut handle))
+    };
+    check(added).ok()?;
     Some(timer)
 }
 
