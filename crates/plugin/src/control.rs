@@ -10,7 +10,8 @@
 //! printed; `{"method": "tool", "event": …, "point": [x, y], "modifiers": […]}` gives the tool
 //! script what the user does with its tool (`select`, `deselect`, `down`, `drag`, `move`, `up`),
 //! at a point in Paper.js's coordinates with the keys held (`shift`, `control`, `alt`, `meta`),
-//! and gives what it printed; `overlay` gives where the overlay shows what the scripts' draw
+//! and gives what it printed; `{"method": "runFile", "path": …}` runs a script file as the panel
+//! does, and gives what it printed; `overlay` gives where the overlay shows what the scripts' draw
 //! handlers drew, as `[left, top, right, bottom]` in the view's points.
 
 use std::io::{ErrorKind, Read, Write};
@@ -167,6 +168,12 @@ fn handle(console: &mut Console, request: &Value) -> Result<Value, String> {
             // Outside Illustrator's messages, as the canvas's keys are:
             let _context = console.context();
             console.tool_event(event);
+            Ok(Value::String(console.output_since(start).join("\n")))
+        }
+        Some("runFile") => {
+            let path = request["path"].as_str().ok_or("runFile: no path")?;
+            let start = console.line_count();
+            console.run_file(std::path::Path::new(path));
             Ok(Value::String(console.output_since(start).join("\n")))
         }
         Some("overlay") => {

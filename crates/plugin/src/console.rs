@@ -32,6 +32,8 @@ pub struct Console {
     next_id: u64,
     /// The script the Scriptographer tool runs: the last one that made a tool.
     tool: Option<u64>,
+    /// Whether the user picked the Scriptographer tool, which a new tool script then is told.
+    is_tool_picked: bool,
     /// The scripts that ended since the host last asked, whose palettes close.
     ended: Vec<u64>,
     /// What the items' draw handlers draw over the artwork, when Illustrator can show it, shared
@@ -74,6 +76,7 @@ impl Console {
             scripts: vec![console],
             next_id: 1,
             tool: None,
+            is_tool_picked: false,
             ended: Vec::new(),
             overlay,
             input: String::new(),
@@ -181,7 +184,12 @@ impl Console {
     fn after(&mut self, id: u64) {
         if let Some(script) = self.scripts.iter_mut().find(|script| script.id == id) {
             if script.has_tool() {
+                let is_new = self.tool != Some(id);
                 self.tool = Some(id);
+                // Made while the tool is picked, it's active right away:
+                if is_new && self.is_tool_picked {
+                    self.tool_event(ToolEvent::Activate(true));
+                }
             } else if self.tool == Some(id) {
                 self.tool = None;
             }
@@ -207,6 +215,9 @@ impl Console {
     /// Sends `event` to the tool script, and writes what it changed back. Returns whether the
     /// script prevented the default of a key, which then is its alone.
     pub fn tool_event(&mut self, event: ToolEvent) -> bool {
+        if let ToolEvent::Activate(picked) = event {
+            self.is_tool_picked = picked;
+        }
         let Some(id) = self.tool else {
             return false;
         };
