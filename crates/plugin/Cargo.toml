@@ -24,6 +24,6 @@ egui-wgpu = "0.37"
 pollster = "0.4"
 raw-window-handle = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSRunLoop", "NSObject", "NSArray", "NSAttributedString", "NSRange"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSRunLoop", "NSObject", "NSArray", "NSAttributedString", "NSRange", "NSURL"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation"] }
-objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSEvent", "NSWindow", "NSTrackingArea", "NSPasteboard", "NSGraphics", "NSTextInputClient", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSEvent", "NSWindow", "NSTrackingArea", "NSPasteboard", "NSGraphics", "NSTextInputClient", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "objc2-core-foundation"] }

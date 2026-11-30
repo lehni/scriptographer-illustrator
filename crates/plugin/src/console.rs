@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use illustrator_sdk as sdk;
 use scriptographer_runtime::{
-    Engine, Error, Modifiers, MouseEvent, Runtime, Scope, V8, Value, call_bundle, object,
+    Engine, Error, Modifiers, MouseEvent, Runtime, Scope, Setup, V8, Value, call_bundle, object,
 };
 use serde_json::Value as Json;
 
@@ -61,6 +61,40 @@ impl Console {
         // The input stays, to run again or change.
         let source = self.input.clone();
         self.run_source(&source);
+    }
+
+    /// Runs the script `file`, as `script.file`, its `localStorage` kept in Scriptographer's
+    /// folder of them. Code typed in the console after it has no file again.
+    pub fn run_file(&mut self, file: &std::path::Path) {
+        let source = match std::fs::read_to_string(file) {
+            Ok(source) => source,
+            Err(error) => {
+                self.lines
+                    .push(Line::Error(format!("{}: {error}", file.display())));
+                return;
+            }
+        };
+        let storage = std::env::var_os("HOME").map(|home| {
+            std::path::PathBuf::from(home)
+                .join("Library/Application Support/Scriptographer/Storage")
+        });
+        let setup = Setup {
+            file: Some(file.to_string_lossy().into_owned()),
+            storage,
+            ..Setup::default()
+        };
+        if let Err(error) = self.runtime.set_script(&setup) {
+            self.lines.push(Line::Error(error.to_string()));
+            return;
+        }
+        self.lines
+            .push(Line::Input(format!("// {}", file.display())));
+        let result = bridge::refresh(&mut self.runtime, &self.scope)
+            .and_then(|()| self.runtime.execute(&self.scope, &source));
+        self.finish(result);
+        if let Err(error) = self.runtime.set_script(&Setup::default()) {
+            self.lines.push(Line::Error(error.to_string()));
+        }
     }
 
     /// Runs `source` as the console runs its input: what it printed and how it failed, as shown.
@@ -143,6 +177,11 @@ impl Console {
                 .map_err(|error| Error::Script(format!("the effect's art: {error}"))),
             _ => Err(Error::Script("the effect drew nothing".into())),
         }
+    }
+
+    /// How many lines the console shows.
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
     }
 
     /// Shows `error`, which happened outside a run.

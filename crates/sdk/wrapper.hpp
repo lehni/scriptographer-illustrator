@@ -26,3 +26,4 @@
 #include "AILiveEffect.h"
 #include "AIDictionary.h"
 #include "AIScriptMessage.h"
+#include "AIPreference.h"

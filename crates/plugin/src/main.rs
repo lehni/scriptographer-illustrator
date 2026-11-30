@@ -8,6 +8,7 @@ mod effects;
 mod egui_view;
 mod log;
 mod panel;
+mod scripts;
 mod suites;
 mod tool;
 mod unicode;
@@ -23,6 +24,13 @@ use illustrator_sdk as sdk;
 use panel::Panel;
 use scriptographer_runtime::MouseEvent;
 use suites::{Suites, call, check};
+
+/// The tabs of Scriptographer's panel.
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Scripts,
+    Console,
+}
 
 /// The plug-in between Startup and Shutdown. Illustrator calls the plug-in on its main thread only.
 struct Plugin {
@@ -217,12 +225,30 @@ fn create_panel() -> Result<(), sdk::ASErr> {
             .as_ref()
             .map(Rc::clone)
             .map_err(|error| error.to_string());
+        let mut scripts = scripts::Scripts::new(suites);
+        let mut tab = Tab::Scripts;
         let ui: egui_view::Ui = Box::new(move |ui| match &shown {
             Ok(console) => {
-                // What the console runs reads and changes the document.
+                // What the scripts run reads and changes the document.
                 let _context = suites::AppContext::push(&suites, plugin);
-                if let Ok(mut console) = console.try_borrow_mut() {
-                    console.ui(ui);
+                let Ok(mut console) = console.try_borrow_mut() else {
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut tab, Tab::Scripts, "Scripts");
+                    ui.selectable_value(&mut tab, Tab::Console, "Console");
+                });
+                ui.separator();
+                match tab {
+                    Tab::Scripts => {
+                        let lines = console.line_count();
+                        scripts.ui(ui, &mut console);
+                        // What a script printed, or how it failed, shows:
+                        if console.line_count() > lines + 1 {
+                            tab = Tab::Console;
+                        }
+                    }
+                    Tab::Console => console.ui(ui),
                 }
             }
             Err(error) => {

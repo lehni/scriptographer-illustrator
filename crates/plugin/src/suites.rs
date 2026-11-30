@@ -47,10 +47,11 @@ pub struct Suites {
     pub tool: &'static sdk::AIToolSuite,
     pub live_effect: &'static sdk::AILiveEffectSuite,
     pub dictionary: &'static sdk::AIDictionarySuite,
+    pub preference: &'static sdk::AIPreferenceSuite,
 }
 
 /// The name and version of each suite, as `Suites` holds them, to acquire and release them.
-const SUITES: [(&CStr, u32); 17] = [
+const SUITES: [(&CStr, u32); 18] = [
     (sdk::kSPAccessSuite, sdk::kSPAccessSuiteVersion),
     (sdk::kAINotifierSuite, sdk::kAINotifierSuiteVersion),
     (
@@ -74,6 +75,7 @@ const SUITES: [(&CStr, u32); 17] = [
     (sdk::kAIToolSuite, sdk::kAIToolSuiteVersion),
     (sdk::kAILiveEffectSuite, sdk::kAILiveEffectSuiteVersion),
     (sdk::kAIDictionarySuite, sdk::kAIDictionarySuiteVersion),
+    (sdk::kAIPreferenceSuite, sdk::kAIPreferenceSuiteVersion),
 ];
 
 impl Suites {
@@ -113,6 +115,7 @@ impl Suites {
                 tool: &*pointers[14].cast(),
                 live_effect: &*pointers[15].cast(),
                 dictionary: &*pointers[16].cast(),
+                preference: &*pointers[17].cast(),
             })
         }
     }
