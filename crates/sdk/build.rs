@@ -47,6 +47,7 @@ fn generate(api: &Path, out: &Path) -> Result<(), String> {
         .allowlist_var("k(SP|AI|CallerAI|SelectorAI)\\w*")
         .allowlist_var("k\\w*MenuGroup")
         .allowlist_type("AIArtType")
+        .allowlist_type("AIArtUserAttr|AIArtBoundsOptions")
         .allowlist_var("CONSTANT_k\\w*")
         .parse_callbacks(Box::new(Constants))
         .opaque_type("std::.*")
@@ -77,9 +78,11 @@ fn constants_header(api: &Path) -> Result<String, String> {
             .iter()
             .filter(|path| path.extension().is_some_and(|ext| ext == "h"))
         {
-            let Ok(text) = fs::read_to_string(path) else {
+            // Some headers aren't UTF-8 (Latin-1 in comments):
+            let Ok(bytes) = fs::read(path) else {
                 continue;
             };
+            let text = String::from_utf8_lossy(&bytes);
             for line in text.lines() {
                 let mut words = line.split_whitespace();
                 if words.next() != Some("#define") {

@@ -22,6 +22,32 @@ impl UnicodeString {
         Self { raw, suite }
     }
 
+    /// A string for a suite to fill in.
+    pub fn empty(suite: &'static sdk::AIUnicodeStringSuite) -> Self {
+        Self::new(suite, "")
+    }
+
+    /// The string as text.
+    pub fn text(&self) -> String {
+        let Some(utf16) = self.suite.UTF_16 else {
+            return String::new();
+        };
+        let mut buffer = std::ptr::null();
+        // SAFETY: the suite's function, which points `buffer` at the string's own UTF-16, valid
+        // while it lives and isn't changed.
+        let length = unsafe { utf16(&self.raw, &mut buffer) };
+        if buffer.is_null() {
+            return String::new();
+        }
+        // SAFETY: as above, `length` units long.
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(buffer, length) })
+    }
+
+    /// The string for a suite to fill in.
+    pub fn raw_mut(&mut self) -> &mut sdk::ai_UnicodeString {
+        &mut self.raw
+    }
+
     /// The string as the suites take it; it stays valid while `self` lives.
     pub fn raw(&self) -> &sdk::ai_UnicodeString {
         &self.raw

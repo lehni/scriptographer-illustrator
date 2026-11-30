@@ -1,0 +1,460 @@
+//! The project's changes written to the document after a script ran (`takeChanges()`): new items
+//! become art at their place, changed ones update their art, removed ones remove it.
+
+use illustrator_sdk as sdk;
+use scriptographer_runtime::{Call, Error, Value, handle, method, truthy};
+use serde_json::Value as Json;
+
+use super::{Bridge, Handle, with_bridge};
+use crate::suites::{Suites, call, check};
+use crate::unicode::UnicodeString;
+
+/// Paper.js's `ChangeFlag`s the write-back reads.
+mod change {
+    pub const INSERTION: u32 = 0x4;
+    pub const GEOMETRY: u32 = 0x8;
+    pub const MATRIX: u32 = 0x10;
+    pub const SEGMENTS: u32 = 0x20;
+    pub const STROKE: u32 = 0x40;
+    pub const STYLE: u32 = 0x80;
+    pub const ATTRIBUTE: u32 = 0x100;
+    pub const CONTENT: u32 = 0x200;
+}
+
+/// Writes the changes `project` logged since the last call to the document. Whether there were
+/// any.
+pub fn write_back(call: &mut dyn Call<Handle>, project: &Handle) -> Result<bool, Error> {
+    let changes = handle(method(call, project, "takeChanges", &[])?, "takeChanges()")?;
+    let length = call.get(&changes, "length")?;
+    let mut changed = false;
+    for index in 0..call.to_number(&length)? as usize {
+        let entry = handle(call.get(&changes, &index.to_string())?, "change")?;
+        let Value::Js(item) = call.get(&entry, "item")? else {
+            continue;
+        };
+        let flags = call.get(&entry, "flags")?;
+        let flags = call.to_number(&flags)? as u32;
+        let reordered = truthy(&call.get(&entry, "reordered")?);
+        write_item(call, &item, flags, reordered)?;
+        changed = true;
+    }
+    if changed {
+        with_bridge(call, |bridge| undo_text(&bridge.suites))?;
+    }
+    Ok(changed)
+}
+
+fn write_item(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    flags: u32,
+    reordered: bool,
+) -> Result<(), Error> {
+    let is_inserted = truthy(&method(call, item, "isInserted", &[])?);
+    let key = key_of(call, item)?;
+    let art = match key {
+        Some(key) => art_of(call, key)?,
+        None => None,
+    };
+    match (is_inserted, key, art) {
+        (false, _, Some(art)) => with_bridge(call, |bridge| {
+            let art_suite = bridge.suites.art;
+            sdk_result(call!(art_suite.DisposeArt(art)), "removing art")
+        })??,
+        (true, None, _) => create(call, item).map(|_| ())?,
+        (true, Some(_), Some(art)) => update(call, item, art, flags, reordered)?,
+        // Removed before it was written, or its art is gone (the user deleted it meanwhile):
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The art of `item`, made at its place when it has none yet, with its children. `None` for
+/// items the bridge doesn't write yet.
+fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIArtHandle>, Error> {
+    if let Some(key) = key_of(call, item)? {
+        return art_of(call, key);
+    }
+    let class = call.get(item, "className")?;
+    let class = call.to_string(&class)?;
+    if !["Layer", "Group", "Path", "CompoundPath"].contains(&class.as_str()) {
+        return Ok(None);
+    }
+    let Some((order, prep)) = placement(call, item)? else {
+        return Ok(None);
+    };
+    // Placing it may have made its parent, and the parent its children, this one too:
+    if let Some(key) = key_of(call, item)? {
+        return art_of(call, key);
+    }
+    let art = with_bridge(call, |bridge| new_art(&bridge.suites, &class, order, prep))??;
+    let key = with_bridge(call, |bridge| bridge.keys.key(art))?
+        .map_err(|error| sdk_error(error, "keying art"))?;
+    call.set(item, "key", &Value::Number(key))?;
+    match class.as_str() {
+        "Path" => write_path(call, item, art, true)?,
+        "Group" | "Layer" | "CompoundPath" => {
+            for child in children(call, item)? {
+                create(call, &child)?;
+            }
+            if class == "CompoundPath" {
+                write_compound_style(call, item, art)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(Some(art))
+}
+
+/// Where `item` goes: above its previous sibling's art, below its next one's, or at the bottom
+/// of its parent's, which is made first when it has none.
+fn placement(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+) -> Result<Option<(i16, sdk::AIArtHandle)>, Error> {
+    for (sibling, order) in [
+        ("previousSibling", sdk::AIPaintOrder_kPlaceAbove),
+        ("nextSibling", sdk::AIPaintOrder_kPlaceBelow),
+    ] {
+        if let Value::Js(sibling) = call.get(item, sibling)?
+            && let Some(key) = key_of(call, &sibling)?
+            && let Some(art) = art_of(call, key)?
+        {
+            return Ok(Some((order as i16, art)));
+        }
+    }
+    match call.get(item, "parent")? {
+        Value::Js(parent) => {
+            Ok(create(call, &parent)?
+                .map(|art| (sdk::AIPaintOrder_kPlaceInsideOnBottom as i16, art)))
+        }
+        // A layer of the project:
+        _ => Ok(Some((
+            sdk::AIPaintOrder_kPlaceAboveAll as i16,
+            std::ptr::null_mut(),
+        ))),
+    }
+}
+
+fn new_art(
+    suites: &Suites,
+    class: &str,
+    order: i16,
+    prep: sdk::AIArtHandle,
+) -> Result<sdk::AIArtHandle, Error> {
+    let (art_suite, layer_suite) = (suites.art, suites.layer);
+    let mut art = std::ptr::null_mut();
+    if class == "Layer" {
+        let mut prep_layer = std::ptr::null_mut();
+        if !prep.is_null() {
+            sdk_result(
+                call!(art_suite.GetLayerOfArt(prep, &mut prep_layer)),
+                "finding a layer",
+            )?;
+        }
+        let mut layer = std::ptr::null_mut();
+        sdk_result(
+            call!(layer_suite.InsertLayer(prep_layer, order, &mut layer)),
+            "making a layer",
+        )?;
+        sdk_result(
+            call!(art_suite.GetFirstArtOfLayer(layer, &mut art)),
+            "finding a layer's art",
+        )?;
+    } else {
+        let kind = match class {
+            "Group" => sdk::AIArtType_kGroupArt,
+            "CompoundPath" => sdk::AIArtType_kCompoundPathArt,
+            _ => sdk::AIArtType_kPathArt,
+        };
+        sdk_result(
+            call!(art_suite.NewArt(kind as i16, order, prep, &mut art)),
+            "making art",
+        )?;
+    }
+    Ok(art)
+}
+
+/// Updates the art of `item` for what `flags` say changed.
+fn update(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    art: sdk::AIArtHandle,
+    flags: u32,
+    reordered: bool,
+) -> Result<(), Error> {
+    let class = call.get(item, "className")?;
+    let class = call.to_string(&class)?;
+    let geometry =
+        flags & (change::SEGMENTS | change::GEOMETRY | change::CONTENT | change::MATRIX) != 0;
+    let style = flags & (change::STYLE | change::STROKE) != 0;
+    match class.as_str() {
+        "Path" if geometry || style => {
+            // A compound path's paths take its paint:
+            let in_compound = match call.get(item, "parent")? {
+                Value::Js(parent) => {
+                    let class = call.get(&parent, "className")?;
+                    call.to_string(&class)? == "CompoundPath"
+                }
+                _ => false,
+            };
+            write_path(call, item, art, style && !in_compound)?;
+        }
+        "CompoundPath" if style => write_compound_style(call, item, art)?,
+        _ => {}
+    }
+    if flags & change::ATTRIBUTE != 0 {
+        write_attributes(call, item, art)?;
+    }
+    if (flags & change::INSERTION != 0 || reordered)
+        && class != "Layer"
+        && let Some((order, prep)) = placement(call, item)?
+        && prep != art
+    {
+        with_bridge(call, |bridge| {
+            let art_suite = bridge.suites.art;
+            sdk_result(call!(art_suite.ReorderArt(art, order, prep)), "moving art")
+        })??;
+    }
+    Ok(())
+}
+
+/// Writes the segments of the path `item` to `art`, and its paint when `with_style`.
+fn write_path(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    art: sdk::AIArtHandle,
+    with_style: bool,
+) -> Result<(), Error> {
+    let json = export(call, item)?;
+    let props = &json[1];
+    let segments = props["segments"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let segments: Vec<sdk::AIPathSegment> = segments.iter().filter_map(segment).collect();
+    let closed = props["closed"].as_bool().unwrap_or(false);
+    with_bridge(call, |bridge| {
+        let path_suite = bridge.suites.path;
+        let count = i16::try_from(segments.len())
+            .map_err(|_| Error::Script("the path has too many segments".into()))?;
+        sdk_result(
+            call!(path_suite.SetPathSegmentCount(art, count)),
+            "writing segments",
+        )?;
+        if count > 0 {
+            sdk_result(
+                call!(path_suite.SetPathSegments(art, 0, count, segments.as_ptr())),
+                "writing segments",
+            )?;
+        }
+        sdk_result(
+            call!(path_suite.SetPathClosed(art, closed as _)),
+            "closing a path",
+        )?;
+        if with_style {
+            write_style(&bridge.suites, art, props)?;
+        }
+        Ok(())
+    })?
+}
+
+/// Writes the paint of the compound path `item` to the paths of its `art`.
+fn write_compound_style(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    art: sdk::AIArtHandle,
+) -> Result<(), Error> {
+    let json = export(call, item)?;
+    with_bridge(call, |bridge| {
+        let paths = super::read::children(&bridge.suites, art)
+            .map_err(|error| sdk_error(error, "reading a compound path"))?;
+        for path in paths {
+            write_style(&bridge.suites, path, &json[1])?;
+        }
+        Ok(())
+    })?
+}
+
+/// A segment as Paper.js writes it: a point, or `[point, handleIn, handleOut]` with handles
+/// relative to the point, as Illustrator's, its y negated and its handles absolute.
+fn segment(json: &Json) -> Option<sdk::AIPathSegment> {
+    let point = |json: &Json| Some((json.get(0)?.as_f64()?, json.get(1)?.as_f64()?));
+    let (p, i, o) = match json.get(0)? {
+        Json::Array(_) => (point(&json[0])?, point(&json[1])?, point(&json[2])?),
+        _ => (point(json)?, (0.0, 0.0), (0.0, 0.0)),
+    };
+    let at = |(x, y): (f64, f64)| sdk::AIRealPoint {
+        h: p.0 + x,
+        v: -(p.1 + y),
+    };
+    Some(sdk::AIPathSegment {
+        p: at((0.0, 0.0)),
+        in_: at(i),
+        out: at(o),
+        corner: 0,
+    })
+}
+
+/// Writes Paper.js's style properties in `props` to the path `art`.
+fn write_style(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(), Error> {
+    let style_suite = suites.path_style;
+    let mut style = sdk::AIPathStyle::default();
+    let mut has_advanced_fill = 0;
+    sdk_result(
+        call!(style_suite.GetPathStyle(art, &mut style, &mut has_advanced_fill)),
+        "reading a style",
+    )?;
+    let fill = color(&props["fillColor"]);
+    style.fillPaint = fill.is_some() as _;
+    if let Some(fill) = fill {
+        style.fill.color = fill;
+    }
+    let stroke = color(&props["strokeColor"]);
+    style.strokePaint = stroke.is_some() as _;
+    if let Some(stroke) = stroke {
+        style.stroke.color = stroke;
+    }
+    let stroke = &mut style.stroke;
+    stroke.width = props["strokeWidth"].as_f64().unwrap_or(1.0);
+    stroke.cap = match props["strokeCap"].as_str() {
+        Some("round") => sdk::AILineCap_kAIRoundCap,
+        Some("square") => sdk::AILineCap_kAIProjectingCap,
+        _ => sdk::AILineCap_kAIButtCap,
+    };
+    stroke.join = match props["strokeJoin"].as_str() {
+        Some("round") => sdk::AILineJoin_kAIRoundJoin,
+        Some("bevel") => sdk::AILineJoin_kAIBevelJoin,
+        _ => sdk::AILineJoin_kAIMiterJoin,
+    };
+    stroke.miterLimit = props["miterLimit"].as_f64().unwrap_or(10.0);
+    let dashes: Vec<f32> = props["dashArray"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_f64)
+        .map(|dash| dash as f32)
+        .take(6)
+        .collect();
+    stroke.dash.length = dashes.len() as i16;
+    stroke.dash.array = [0.0; 6];
+    stroke.dash.array[..dashes.len()].copy_from_slice(&dashes);
+    stroke.dash.offset = props["dashOffset"].as_f64().unwrap_or(0.0) as f32;
+    sdk_result(
+        call!(style_suite.SetPathStyle(art, &style)),
+        "writing a style",
+    )
+}
+
+/// A colour as Paper.js writes it: RGB components, or its type and components (`["gray", 0.5]`).
+fn color(json: &Json) -> Option<sdk::AIColor> {
+    let values = json.as_array()?;
+    let (kind, components) = match values.first()? {
+        Json::String(kind) => (kind.as_str(), &values[1..]),
+        _ => ("rgb", &values[..]),
+    };
+    let number = |index: usize| components.get(index).and_then(Json::as_f64);
+    let mut color = sdk::AIColor::default();
+    match kind {
+        "rgb" => {
+            color.kind = sdk::AIColorTag_kThreeColor;
+            color.c.rgb = sdk::AIThreeColorStyle {
+                red: number(0)?,
+                green: number(1)?,
+                blue: number(2)?,
+            };
+        }
+        "gray" => {
+            // Paper.js's gray is its lightness, Illustrator's the ink.
+            color.kind = sdk::AIColorTag_kGrayColor;
+            color.c.g = sdk::AIGrayColorStyle {
+                gray: 1.0 - number(0)?,
+            };
+        }
+        _ => return None,
+    }
+    Some(color)
+}
+
+/// Writes whether `item` is visible, locked and selected, and its name.
+fn write_attributes(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    art: sdk::AIArtHandle,
+) -> Result<(), Error> {
+    let visible = truthy(&call.get(item, "visible")?);
+    let locked = truthy(&call.get(item, "locked")?);
+    let selected = truthy(&call.get(item, "selected")?);
+    let name = match call.get(item, "name")? {
+        Value::String(name) => name,
+        _ => String::new(),
+    };
+    with_bridge(call, |bridge| {
+        let art_suite = bridge.suites.art;
+        let mut attributes = 0;
+        if !visible {
+            attributes |= sdk::AIArtUserAttr_kArtHidden;
+        }
+        if locked {
+            attributes |= sdk::AIArtUserAttr_kArtLocked;
+        }
+        if selected {
+            attributes |= sdk::AIArtUserAttr_kArtSelected;
+        }
+        let which = sdk::AIArtUserAttr_kArtHidden
+            | sdk::AIArtUserAttr_kArtLocked
+            | sdk::AIArtUserAttr_kArtSelected;
+        sdk_result(
+            call!(art_suite.SetArtUserAttr(art, which as i32, attributes as i32)),
+            "writing attributes",
+        )?;
+        let name = UnicodeString::new(bridge.suites.unicode_string, &name);
+        sdk_result(call!(art_suite.SetArtName(art, name.raw())), "naming art")
+    })?
+}
+
+/// Names the undo step the write-back made.
+fn undo_text(suites: &Suites) {
+    let undo = suites.undo;
+    let (undo_text, redo_text) = (
+        UnicodeString::new(suites.unicode_string, "Undo Script"),
+        UnicodeString::new(suites.unicode_string, "Redo Script"),
+    );
+    call!(undo.SetUndoTextUS(undo_text.raw(), redo_text.raw()));
+}
+
+fn key_of(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<f64>, Error> {
+    Ok(match call.get(item, "key")? {
+        Value::Number(key) => Some(key),
+        _ => None,
+    })
+}
+
+fn art_of(call: &mut dyn Call<Handle>, key: f64) -> Result<Option<sdk::AIArtHandle>, Error> {
+    with_bridge(call, |bridge: &mut Bridge| bridge.keys.art(key))
+}
+
+fn children(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Vec<Handle>, Error> {
+    let children = handle(call.get(item, "children")?, "children")?;
+    let length = call.get(&children, "length")?;
+    (0..call.to_number(&length)? as usize)
+        .map(|index| handle(call.get(&children, &index.to_string())?, "child"))
+        .collect()
+}
+
+/// The item as Paper.js JSON (`exportJSON()`).
+fn export(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Json, Error> {
+    let json = method(call, item, "exportJSON", &[])?;
+    serde_json::from_str(&call.to_string(&json)?).map_err(|error| Error::Script(error.to_string()))
+}
+
+fn sdk_result(error: sdk::ASErr, doing: &str) -> Result<(), Error> {
+    check(error).map_err(|error| sdk_error(error, doing))
+}
+
+fn sdk_error(error: sdk::ASErr, doing: &str) -> Error {
+    Error::Script(format!(
+        "{doing} failed: {}",
+        crate::suites::error_name(error)
+    ))
+}

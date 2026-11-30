@@ -1,0 +1,267 @@
+//! The document bridge (docs/bridge.md): Illustrator's document as a Paper.js project, which reads
+//! its art through the project's host as scripts touch it, and whose changes go back to the art
+//! once a script ran. Adapted from VectorCraft's bridge (MIT/Apache-2.0).
+
+mod keys;
+mod read;
+mod write;
+
+use illustrator_sdk as sdk;
+use scriptographer_runtime::{
+    Call, Engine, Error, Runtime, Scope, V8, Value, handle, method, object,
+};
+
+use crate::suites::{Suites, call};
+use keys::Keys;
+
+type Handle = <V8 as Engine>::Handle;
+
+/// The bridge's state, in the runtime's bridge slot, where the host functions find it.
+pub struct Bridge {
+    suites: Suites,
+    keys: Keys,
+    /// The host functions every project's host has.
+    host: Option<Handle>,
+    /// The document's time stamp when the scope's project last caught up with it.
+    timestamp: Option<usize>,
+}
+
+/// Gives `runtime` the bridge.
+pub fn install(runtime: &mut Runtime<V8>, suites: Suites) -> Result<(), Error> {
+    let functions: [(&str, scriptographer_runtime::HostFunction<Handle>); 6] = [
+        ("getChildren", get_children),
+        ("getContent", get_content),
+        ("getBounds", get_bounds),
+        ("getAncestorKeys", get_ancestor_keys),
+        ("getDefinition", get_definition),
+        ("getDefinitionKeys", get_definition_keys),
+    ];
+    let functions = functions
+        .into_iter()
+        .map(|(name, function)| {
+            runtime
+                .engine()
+                .function(name, function)
+                .map(|function| (name, function))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let host = runtime.engine().with_call(|call| {
+        let host = call.new_object()?;
+        for (name, function) in functions {
+            call.set(&host, name, &Value::Js(function))?;
+        }
+        Ok(host)
+    })?;
+    runtime.host().borrow_mut().set_bridge(Bridge {
+        suites,
+        keys: Keys::new(suites),
+        host: Some(host),
+        timestamp: None,
+    });
+    Ok(())
+}
+
+/// Makes `scope`'s project read the document as it is now: a new project over it when the
+/// document changed since the project last caught up with it, as items may be stale.
+pub fn refresh(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<(), Error> {
+    let (host, stale) = {
+        let host = runtime.host().borrow();
+        let bridge = host.bridge::<Bridge>().ok_or_else(no_bridge)?;
+        let art_suite = bridge.suites.art;
+        let now = art_suite.GetGlobalTimeStamp.map(|stamp| {
+            // SAFETY: the suite's function, which takes nothing.
+            unsafe { stamp() }
+        });
+        (
+            bridge.host.clone().ok_or_else(no_bridge)?,
+            bridge.timestamp.is_none() || bridge.timestamp != now,
+        )
+    };
+    if !stale {
+        return Ok(());
+    }
+    let paper = runtime.paper().clone();
+    runtime.engine().with_call(|call| {
+        let old = object(call, scope.handle(), "project")?;
+        let view = object(call, &old, "view")?;
+        let size = call.get(&view, "viewSize")?;
+        let constructor = object(call, &paper, "Project")?;
+        let project = handle(call.construct(&constructor, &[size])?, "Project")?;
+        method(call, &old, "remove", &[])?;
+        call.set(&project, "host", &Value::Js(host))?;
+        call.set(&project, "trackChanges", &Value::Bool(true))?;
+        method(call, &project, "activate", &[])?;
+        Ok(())
+    })?;
+    mark_current(runtime);
+    Ok(())
+}
+
+/// Writes the changes of `scope`'s project to the document.
+pub fn write_back(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<(), Error> {
+    let changed = runtime.engine().with_call(|call| {
+        let project = object(call, scope.handle(), "project")?;
+        write::write_back(call, &project)
+    })?;
+    if changed {
+        let host = runtime.host().borrow();
+        if let Some(bridge) = host.bridge::<Bridge>() {
+            let document = bridge.suites.document;
+            call!(document.RedrawDocument());
+        }
+    }
+    // What the project wrote is what it holds: it stays current.
+    mark_current(runtime);
+    Ok(())
+}
+
+fn mark_current(runtime: &mut Runtime<V8>) {
+    let mut host = runtime.host().borrow_mut();
+    if let Some(bridge) = host.bridge_mut::<Bridge>() {
+        let art_suite = bridge.suites.art;
+        bridge.timestamp = art_suite.GetGlobalTimeStamp.map(|stamp| {
+            // SAFETY: the suite's function, which takes nothing.
+            unsafe { stamp() }
+        });
+    }
+}
+
+fn no_bridge() -> Error {
+    Error::Script("the document bridge isn't installed".into())
+}
+
+/// Runs `f` with the bridge, as the host functions are called.
+fn with_bridge<R>(
+    call: &mut dyn Call<Handle>,
+    f: impl FnOnce(&mut Bridge) -> R,
+) -> Result<R, Error> {
+    let host = call.host()?;
+    let mut host = host.borrow_mut();
+    let bridge = host.bridge_mut::<Bridge>().ok_or_else(no_bridge)?;
+    Ok(f(bridge))
+}
+
+/// The art the key in `args` names; `None` for `null`, the document.
+fn art_arg(
+    call: &mut dyn Call<Handle>,
+    args: &[Value<Handle>],
+    function: &str,
+) -> Result<Option<sdk::AIArtHandle>, Error> {
+    match args.first() {
+        Some(Value::Number(key)) => {
+            let key = *key;
+            with_bridge(call, |bridge| bridge.keys.art(key))?
+                .map(Some)
+                .ok_or_else(|| Error::Script(format!("{function}: no art {key}")))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn sdk_error(function: &str) -> impl Fn(sdk::ASErr) -> Error + '_ {
+    move |error| Error::Script(format!("{function}: {}", crate::suites::error_name(error)))
+}
+
+/// `host.getChildren(key)`: the records of a container's children, as columns; the layers for
+/// `null`.
+fn get_children(
+    call: &mut dyn Call<Handle>,
+    _this: &Value<Handle>,
+    args: &[Value<Handle>],
+) -> Result<Value<Handle>, Error> {
+    let parent = art_arg(call, args, "getChildren")?;
+    let columns = with_bridge(call, |bridge| {
+        let arts = match parent {
+            Some(art) => read::children(&bridge.suites, art)?,
+            None => read::layers(&bridge.suites)?,
+        };
+        read::columns(&bridge.suites, &mut bridge.keys, &arts)
+    })?
+    .map_err(sdk_error("getChildren"))?;
+    let result = call.new_object()?;
+    let keys = call.new_float64_array(&columns.keys)?;
+    let types = call.new_uint8_array(&columns.types)?;
+    let names: Vec<_> = read::TYPE_NAMES
+        .iter()
+        .map(|name| Value::String((*name).to_owned()))
+        .collect();
+    let type_names = call.new_array(&names)?;
+    let flags = call.new_uint16_array(&columns.flags)?;
+    let names = call.new_object()?;
+    for (index, name) in &columns.names {
+        call.set(&names, &index.to_string(), &Value::String(name.clone()))?;
+    }
+    for (key, value) in [
+        ("keys", keys),
+        ("types", types),
+        ("typeNames", type_names),
+        ("flags", flags),
+        ("names", names),
+    ] {
+        call.set(&result, key, &Value::Js(value))?;
+    }
+    Ok(Value::Js(result))
+}
+
+/// `host.getContent(key)`: the item's content as Paper.js JSON.
+fn get_content(
+    call: &mut dyn Call<Handle>,
+    _this: &Value<Handle>,
+    args: &[Value<Handle>],
+) -> Result<Value<Handle>, Error> {
+    let art = art_arg(call, args, "getContent")?
+        .ok_or_else(|| Error::Script("getContent: no key".into()))?;
+    let json = with_bridge(call, |bridge| read::content(&bridge.suites, art))?
+        .map_err(sdk_error("getContent"))?;
+    Ok(Value::String(json.to_string()))
+}
+
+/// `host.getBounds(key)`: the item's boxes.
+fn get_bounds(
+    call: &mut dyn Call<Handle>,
+    _this: &Value<Handle>,
+    args: &[Value<Handle>],
+) -> Result<Value<Handle>, Error> {
+    let art = art_arg(call, args, "getBounds")?
+        .ok_or_else(|| Error::Script("getBounds: no key".into()))?;
+    let boxes = with_bridge(call, |bridge| read::bounds(&bridge.suites, art))?
+        .map_err(sdk_error("getBounds"))?;
+    Ok(Value::Js(call.new_float64_array(&boxes)?))
+}
+
+/// `host.getAncestorKeys(key)`: the keys from the layer down to the item's parent.
+fn get_ancestor_keys(
+    call: &mut dyn Call<Handle>,
+    _this: &Value<Handle>,
+    args: &[Value<Handle>],
+) -> Result<Value<Handle>, Error> {
+    let art = art_arg(call, args, "getAncestorKeys")?
+        .ok_or_else(|| Error::Script("getAncestorKeys: no key".into()))?;
+    let keys = with_bridge(call, |bridge| {
+        read::ancestors(&bridge.suites, art)?
+            .into_iter()
+            .map(|art| bridge.keys.key(art))
+            .collect::<Result<Vec<_>, _>>()
+    })?
+    .map_err(sdk_error("getAncestorKeys"))?;
+    let keys: Vec<_> = keys.into_iter().map(Value::Number).collect();
+    Ok(Value::Js(call.new_array(&keys)?))
+}
+
+/// `host.getDefinition(key)`: no symbol or pattern definitions yet.
+fn get_definition(
+    _call: &mut dyn Call<Handle>,
+    _this: &Value<Handle>,
+    _args: &[Value<Handle>],
+) -> Result<Value<Handle>, Error> {
+    Ok(Value::Null)
+}
+
+/// `host.getDefinitionKeys(class)`: no symbol or pattern definitions yet.
+fn get_definition_keys(
+    call: &mut dyn Call<Handle>,
+    _this: &Value<Handle>,
+    _args: &[Value<Handle>],
+) -> Result<Value<Handle>, Error> {
+    Ok(Value::Js(call.new_array(&[])?))
+}

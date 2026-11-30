@@ -1,10 +1,10 @@
-//! The console: code typed into the panel runs in Scriptographer's runtime, its output shows above
-//! it, and the paths it makes go to the document.
+//! The console: code typed into the panel runs in Scriptographer's runtime, on a project over the
+//! document (the bridge), and its output shows above it.
 
-use scriptographer_runtime::{Engine, Error, Runtime, Scope, V8, Value, handle, method, object};
-use serde_json::Value as Json;
+use scriptographer_runtime::{Engine, Error, Runtime, Scope, V8};
 
-use crate::art::NewPath;
+use crate::bridge;
+use crate::suites::Suites;
 
 type Handle = <V8 as Engine>::Handle;
 
@@ -16,9 +16,6 @@ pub struct Console {
     scope: Scope<Handle>,
     input: String,
     lines: Vec<Line>,
-    /// The items written to the document, in a `WeakSet` scripts don't see. The full bridge keys
-    /// items to their art instead.
-    written: Handle,
 }
 
 enum Line {
@@ -28,73 +25,36 @@ enum Line {
 }
 
 impl Console {
-    pub fn new() -> Result<Self, Error> {
+    pub fn new(suites: Suites) -> Result<Self, Error> {
         let mut runtime = Runtime::<V8>::new()?;
         let scope = runtime.create_scope(1000.0, 1000.0)?;
-        // Its changes say what the script made, for the document.
-        runtime.engine().with_call(|call| {
-            let project = object(call, scope.handle(), "project")?;
-            call.set(&project, "trackChanges", &Value::Bool(true))
-        })?;
-        let written = handle(runtime.engine().eval("new WeakSet()")?, "WeakSet")?;
+        bridge::install(&mut runtime, suites)?;
         Ok(Self {
             runtime,
             scope,
             input: EXAMPLE.to_owned(),
             lines: Vec::new(),
-            written,
         })
     }
 
-    /// Runs the input, then hands each new path to `write`, which returns whether it wrote it.
-    fn run(&mut self, write: &mut dyn FnMut(&NewPath) -> bool) {
+    /// Runs the input on the document as it is now, and writes what it changed back.
+    fn run(&mut self) {
         // The input stays, to run again or change.
         let source = self.input.clone();
         self.lines.push(Line::Input(source.clone()));
-        let result = self.runtime.execute(&self.scope, &source);
+        let result = bridge::refresh(&mut self.runtime, &self.scope)
+            .and_then(|()| self.runtime.execute(&self.scope, &source));
         self.lines
             .extend(self.runtime.take_output().into_iter().map(Line::Output));
-        if let Err(error) = result.and_then(|()| self.write_back(write)) {
+        // Written even when the script failed, as far as it got:
+        let written = bridge::write_back(&mut self.runtime, &self.scope);
+        for error in [result.err(), written.err()].into_iter().flatten() {
             self.lines.push(Line::Error(error.to_string()));
         }
     }
 
-    /// Writes the paths the script inserted, those not written yet, to the document.
-    fn write_back(&mut self, write: &mut dyn FnMut(&NewPath) -> bool) -> Result<(), Error> {
-        let (scope, written) = (self.scope.handle().clone(), self.written.clone());
-        self.runtime.engine().with_call(|call| {
-            let project = object(call, &scope, "project")?;
-            let changes = handle(method(call, &project, "takeChanges", &[])?, "takeChanges()")?;
-            let length = call.get(&changes, "length")?;
-            for index in 0..call.to_number(&length)? as usize {
-                let entry = object(call, &changes, &index.to_string())?;
-                let Value::Js(item) = call.get(&entry, "item")? else {
-                    continue;
-                };
-                let class = call.get(&item, "className")?;
-                let is_written = method(call, &written, "has", &[Value::Js(item.clone())])?;
-                let is_inserted = method(call, &item, "isInserted", &[])?;
-                if call.to_string(&class)? != "Path"
-                    || matches!(is_written, Value::Bool(true))
-                    || !matches!(is_inserted, Value::Bool(true))
-                {
-                    continue;
-                }
-                let json = method(call, &item, "exportJSON", &[])?;
-                let json: Json = serde_json::from_str(&call.to_string(&json)?)
-                    .map_err(|error| Error::Script(error.to_string()))?;
-                if let Some(path) = NewPath::from_json(&json)
-                    && write(&path)
-                {
-                    method(call, &written, "add", &[Value::Js(item)])?;
-                }
-            }
-            Ok(())
-        })
-    }
-
     /// The console's panel: the output, and below it the input, which Cmd+Enter or Run runs.
-    pub fn ui(&mut self, ui: &mut egui::Ui, write: &mut dyn FnMut(&NewPath) -> bool) {
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
         let run_key =
             ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let input_height = 90.0;
@@ -123,7 +83,7 @@ impl Console {
         );
         let run_button = ui.button("Run (Cmd+Enter)").clicked();
         if (run_key || run_button) && !self.input.trim().is_empty() {
-            self.run(write);
+            self.run();
         }
     }
 }

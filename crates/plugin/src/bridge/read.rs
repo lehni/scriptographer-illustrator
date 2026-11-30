@@ -1,0 +1,332 @@
+//! The document as Paper.js reads it through its host: the records of a container's children, as
+//! columns, and each item's content as Paper.js JSON. Illustrator's y axis points up, Paper.js's
+//! down: y is negated both ways.
+
+use illustrator_sdk as sdk;
+use serde_json::{Map, Value as Json, json};
+
+use super::keys::Keys;
+use crate::suites::{Suites, call, check};
+use crate::unicode::UnicodeString;
+
+/// The Paper.js classes of the records' `types`.
+pub const TYPE_NAMES: [&str; 5] = ["Layer", "Group", "Path", "CompoundPath", "HostItem"];
+const LAYER: u8 = 0;
+const GROUP: u8 = 1;
+const PATH: u8 = 2;
+const COMPOUND_PATH: u8 = 3;
+const HOST_ITEM: u8 = 4;
+
+/// Record flags, as Paper.js reads them.
+mod flags {
+    pub const SELECTED: u16 = 1;
+    pub const VISIBLE: u16 = 2;
+    pub const LOCKED: u16 = 4;
+    pub const STROKE_SCALING: u16 = 8;
+    pub const CLIP_MASK: u16 = 64;
+    pub const GUIDE: u16 = 128;
+}
+
+/// The records of a container's children, bottom first.
+#[derive(Default)]
+pub struct Columns {
+    pub keys: Vec<f64>,
+    pub types: Vec<u8>,
+    pub flags: Vec<u16>,
+    /// Names by record index.
+    pub names: Vec<(usize, String)>,
+}
+
+/// The art of the document's layers, bottom first.
+pub fn layers(suites: &Suites) -> Result<Vec<sdk::AIArtHandle>, sdk::ASErr> {
+    let (layer_suite, art_suite) = (suites.layer, suites.art);
+    let mut count = 0;
+    check(call!(layer_suite.CountLayers(&mut count)))?;
+    let mut layers = Vec::new();
+    // The first layer is the top one.
+    for index in (0..count).rev() {
+        let (mut layer, mut art) = (std::ptr::null_mut(), std::ptr::null_mut());
+        check(call!(layer_suite.GetNthLayer(index, &mut layer)))?;
+        check(call!(art_suite.GetFirstArtOfLayer(layer, &mut art)))?;
+        layers.push(art);
+    }
+    Ok(layers)
+}
+
+/// The children of `art`, bottom first.
+pub fn children(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+) -> Result<Vec<sdk::AIArtHandle>, sdk::ASErr> {
+    let art_suite = suites.art;
+    let mut children = Vec::new();
+    let mut child = std::ptr::null_mut();
+    check(call!(art_suite.GetArtFirstChild(art, &mut child)))?;
+    while !child.is_null() {
+        children.push(child);
+        let mut next = std::ptr::null_mut();
+        check(call!(art_suite.GetArtSibling(child, &mut next)))?;
+        child = next;
+    }
+    // The first child is the top one.
+    children.reverse();
+    Ok(children)
+}
+
+/// The records of `arts`.
+pub fn columns(
+    suites: &Suites,
+    keys: &mut Keys,
+    arts: &[sdk::AIArtHandle],
+) -> Result<Columns, sdk::ASErr> {
+    let mut columns = Columns::default();
+    for (index, &art) in arts.iter().enumerate() {
+        columns.keys.push(keys.key(art)?);
+        columns.types.push(kind(suites, art)?);
+        columns.flags.push(record_flags(suites, art)?);
+        let name = name(suites, art)?;
+        if !name.is_empty() {
+            columns.names.push((index, name));
+        }
+    }
+    Ok(columns)
+}
+
+/// The Paper.js class of `art`, as an index into [`TYPE_NAMES`].
+pub fn kind(suites: &Suites, art: sdk::AIArtHandle) -> Result<u8, sdk::ASErr> {
+    let art_suite = suites.art;
+    let mut kind = 0;
+    check(call!(art_suite.GetArtType(art, &mut kind)))?;
+    Ok(match i32::from(kind) {
+        sdk::AIArtType_kGroupArt => {
+            let mut is_layer = 0;
+            check(call!(art_suite.IsArtLayerGroup(art, &mut is_layer)))?;
+            if is_layer != 0 { LAYER } else { GROUP }
+        }
+        sdk::AIArtType_kPathArt => PATH,
+        sdk::AIArtType_kCompoundPathArt => COMPOUND_PATH,
+        _ => HOST_ITEM,
+    })
+}
+
+fn record_flags(suites: &Suites, art: sdk::AIArtHandle) -> Result<u16, sdk::ASErr> {
+    let (art_suite, path_suite) = (suites.art, suites.path);
+    let mut attributes = 0;
+    let which = (sdk::AIArtUserAttr_kArtSelected
+        | sdk::AIArtUserAttr_kArtHidden
+        | sdk::AIArtUserAttr_kArtLocked
+        | sdk::AIArtUserAttr_kArtIsClipMask) as i32;
+    check(call!(art_suite.GetArtUserAttr(art, which, &mut attributes)))?;
+    let has = |attribute: u32| attributes & attribute as i32 != 0;
+    let mut flags = flags::STROKE_SCALING;
+    for (attribute, flag) in [
+        (sdk::AIArtUserAttr_kArtSelected, flags::SELECTED),
+        (sdk::AIArtUserAttr_kArtLocked, flags::LOCKED),
+        (sdk::AIArtUserAttr_kArtIsClipMask, flags::CLIP_MASK),
+    ] {
+        if has(attribute) {
+            flags |= flag;
+        }
+    }
+    if !has(sdk::AIArtUserAttr_kArtHidden) {
+        flags |= flags::VISIBLE;
+    }
+    if kind(suites, art)? == PATH {
+        let mut guide = 0;
+        check(call!(path_suite.GetPathGuide(art, &mut guide)))?;
+        if guide != 0 {
+            flags |= flags::GUIDE;
+        }
+    }
+    Ok(flags)
+}
+
+/// The name the user gave `art`, empty when it has its default one.
+fn name(suites: &Suites, art: sdk::AIArtHandle) -> Result<String, sdk::ASErr> {
+    let art_suite = suites.art;
+    let mut name = UnicodeString::empty(suites.unicode_string);
+    let mut is_default = 0;
+    check(call!(art_suite.GetArtName(
+        art,
+        name.raw_mut(),
+        &mut is_default
+    )))?;
+    Ok(if is_default != 0 {
+        String::new()
+    } else {
+        name.text()
+    })
+}
+
+/// The content of `art` as Paper.js JSON (`importJSON` form).
+pub fn content(suites: &Suites, art: sdk::AIArtHandle) -> Result<Json, sdk::ASErr> {
+    Ok(match kind(suites, art)? {
+        LAYER => json!(["Layer", {}]),
+        GROUP => json!(["Group", {}]),
+        PATH => {
+            let mut props = path_geometry(suites, art)?;
+            style(suites, art, &mut props)?;
+            json!(["Path", props])
+        }
+        COMPOUND_PATH => {
+            let paths = children(suites, art)?;
+            let mut props = Map::new();
+            // The compound path's paint is its paths'.
+            if let Some(&first) = paths.first() {
+                style(suites, first, &mut props)?;
+            }
+            let children = paths
+                .iter()
+                .map(|&path| path_geometry(suites, path).map(|props| json!(["Path", props])))
+                .collect::<Result<Vec<_>, _>>()?;
+            props.insert("children".into(), Json::Array(children));
+            json!(["CompoundPath", props])
+        }
+        _ => json!(["HostItem", {}]),
+    })
+}
+
+/// A path's segments, as Paper.js writes them (handles relative), and whether it's closed.
+fn path_geometry(suites: &Suites, art: sdk::AIArtHandle) -> Result<Map<String, Json>, sdk::ASErr> {
+    let path_suite = suites.path;
+    let mut count = 0;
+    check(call!(path_suite.GetPathSegmentCount(art, &mut count)))?;
+    let mut segments = vec![sdk::AIPathSegment::default(); count.max(0) as usize];
+    if count > 0 {
+        check(call!(path_suite.GetPathSegments(
+            art,
+            0,
+            count,
+            segments.as_mut_ptr()
+        )))?;
+    }
+    let mut closed = 0;
+    check(call!(path_suite.GetPathClosed(art, &mut closed)))?;
+    let segments = segments
+        .iter()
+        .map(|segment| {
+            let p = segment.p;
+            let relative = |q: sdk::AIRealPoint| json!([q.h - p.h, -(q.v - p.v)]);
+            json!([[p.h, -p.v], relative(segment.in_), relative(segment.out)])
+        })
+        .collect();
+    let mut props = Map::new();
+    props.insert("segments".into(), Json::Array(segments));
+    props.insert("closed".into(), Json::Bool(closed != 0));
+    Ok(props)
+}
+
+/// The paint of the path `art`: fill and stroke, as Paper.js's style properties.
+fn style(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+    props: &mut Map<String, Json>,
+) -> Result<(), sdk::ASErr> {
+    let style_suite = suites.path_style;
+    let mut style = sdk::AIPathStyle::default();
+    let mut has_advanced_fill = 0;
+    check(call!(style_suite.GetPathStyle(
+        art,
+        &mut style,
+        &mut has_advanced_fill
+    )))?;
+    let fill = if style.fillPaint != 0 {
+        color(&style.fill.color)
+    } else {
+        Json::Null
+    };
+    props.insert("fillColor".into(), fill);
+    if style.strokePaint == 0 {
+        props.insert("strokeColor".into(), Json::Null);
+        return Ok(());
+    }
+    let stroke = &style.stroke;
+    props.insert("strokeColor".into(), color(&stroke.color));
+    props.insert("strokeWidth".into(), json!(stroke.width));
+    let cap = match stroke.cap {
+        sdk::AILineCap_kAIRoundCap => "round",
+        sdk::AILineCap_kAIProjectingCap => "square",
+        _ => "butt",
+    };
+    let join = match stroke.join {
+        sdk::AILineJoin_kAIRoundJoin => "round",
+        sdk::AILineJoin_kAIBevelJoin => "bevel",
+        _ => "miter",
+    };
+    props.insert("strokeCap".into(), json!(cap));
+    props.insert("strokeJoin".into(), json!(join));
+    props.insert("miterLimit".into(), json!(stroke.miterLimit));
+    let dashes = &stroke.dash.array[..stroke.dash.length.clamp(0, 6) as usize];
+    props.insert("dashArray".into(), json!(dashes));
+    props.insert("dashOffset".into(), json!(stroke.dash.offset));
+    Ok(())
+}
+
+/// A colour as Paper.js writes it: RGB components, or `["gray", lightness]`. CMYK becomes RGB;
+/// spot colours, patterns and gradients aren't read yet (null).
+fn color(color: &sdk::AIColor) -> Json {
+    // SAFETY: the union's field is the one `kind` names.
+    unsafe {
+        match color.kind {
+            sdk::AIColorTag_kGrayColor => json!(["gray", 1.0 - color.c.g.gray]),
+            sdk::AIColorTag_kThreeColor => {
+                json!([color.c.rgb.red, color.c.rgb.green, color.c.rgb.blue])
+            }
+            sdk::AIColorTag_kFourColor => {
+                let f = color.c.f;
+                let channel = |c: f64| (1.0 - c) * (1.0 - f.black);
+                json!([channel(f.cyan), channel(f.magenta), channel(f.yellow)])
+            }
+            _ => Json::Null,
+        }
+    }
+}
+
+/// The boxes of `art`, as Paper.js reads them: bounds, stroke bounds and handle bounds, each as
+/// x, y, width, height.
+pub fn bounds(suites: &Suites, art: sdk::AIArtHandle) -> Result<[f64; 12], sdk::ASErr> {
+    let art_suite = suites.art;
+    let mut boxes = [0.0; 12];
+    let options = [
+        sdk::AIArtBoundsOptions_kNoStrokeBounds,
+        sdk::AIArtBoundsOptions_kVisibleBounds,
+        sdk::AIArtBoundsOptions_kControlBounds,
+    ];
+    for (index, flags) in options.into_iter().enumerate() {
+        let mut rect = sdk::AIRealRect::default();
+        check(call!(art_suite.GetArtTransformBounds(
+            art,
+            std::ptr::null_mut(),
+            flags as i32,
+            &mut rect
+        )))?;
+        boxes[index * 4..index * 4 + 4].copy_from_slice(&[
+            rect.left,
+            -rect.top,
+            rect.right - rect.left,
+            rect.top - rect.bottom,
+        ]);
+    }
+    Ok(boxes)
+}
+
+/// The art from the layer down to `art`'s parent.
+pub fn ancestors(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+) -> Result<Vec<sdk::AIArtHandle>, sdk::ASErr> {
+    let art_suite = suites.art;
+    let mut ancestors = Vec::new();
+    let mut current = art;
+    loop {
+        let mut parent = std::ptr::null_mut();
+        check(call!(art_suite.GetArtParent(current, &mut parent)))?;
+        if parent.is_null() {
+            break;
+        }
+        ancestors.push(parent);
+        current = parent;
+    }
+    ancestors.reverse();
+    Ok(ancestors)
+}

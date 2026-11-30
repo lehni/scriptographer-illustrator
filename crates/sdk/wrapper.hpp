@@ -17,3 +17,7 @@
 #include "AIPathStyle.h"
 #include "AIDocument.h"
 #include "AIContext.h"
+#include "AIUID.h"
+#include "AILayer.h"
+#include "AIUndo.h"
+#include "AICountedObject.h"

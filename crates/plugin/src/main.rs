@@ -2,7 +2,7 @@
 
 #![no_main]
 
-mod art;
+mod bridge;
 mod console;
 mod egui_view;
 mod log;
@@ -175,22 +175,12 @@ fn create_panel() -> Result<(), sdk::ASErr> {
             return Ok(());
         };
         let (suites, plugin) = (*suites, *plugin);
-        let mut console = console::Console::new();
+        let mut console = console::Console::new(suites);
         let ui: egui_view::Ui = Box::new(move |ui| match &mut console {
             Ok(console) => {
-                // What the console runs may change the document.
+                // What the console runs reads and changes the document.
                 let _context = suites::AppContext::push(&suites, plugin);
-                console.ui(ui, &mut |path| {
-                    let created = art::create(&suites, path);
-                    if let Err(error) = created {
-                        log::line(&format!(
-                            "Creating a path failed: {}",
-                            suites::error_name(error)
-                        ));
-                    }
-                    art::redraw(&suites);
-                    created.is_ok()
-                })
+                console.ui(ui);
             }
             Err(error) => {
                 ui.label(format!("The runtime failed to start: {error}"));

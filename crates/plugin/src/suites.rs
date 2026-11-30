@@ -40,10 +40,14 @@ pub struct Suites {
     pub path_style: &'static sdk::AIPathStyleSuite,
     pub document: &'static sdk::AIDocumentSuite,
     pub app_context: &'static sdk::AIAppContextSuite,
+    pub uid_utils: &'static sdk::AIUIDUtilsSuite,
+    pub counted: &'static sdk::AICountedObjectSuite,
+    pub layer: &'static sdk::AILayerSuite,
+    pub undo: &'static sdk::AIUndoSuite,
 }
 
 /// The name and version of each suite, as `Suites` holds them, to acquire and release them.
-const SUITES: [(&CStr, u32); 10] = [
+const SUITES: [(&CStr, u32); 14] = [
     (sdk::kSPAccessSuite, sdk::kSPAccessSuiteVersion),
     (sdk::kAINotifierSuite, sdk::kAINotifierSuiteVersion),
     (
@@ -57,6 +61,13 @@ const SUITES: [(&CStr, u32); 10] = [
     (sdk::kAIPathStyleSuite, sdk::kAIPathStyleSuiteVersion),
     (sdk::kAIDocumentSuite, sdk::kAIDocumentSuiteVersion),
     (sdk::kAIAppContextSuite, sdk::kAIAppContextSuiteVersion),
+    (sdk::kAIUIDUtilsSuite, sdk::kAIUIDUtilsSuiteVersion),
+    (
+        sdk::kAICountedObjectSuite,
+        sdk::kAICountedObjectSuiteVersion,
+    ),
+    (sdk::kAILayerSuite, sdk::kAILayerSuiteVersion),
+    (sdk::kAIUndoSuite, sdk::kAIUndoSuiteVersion),
 ];
 
 impl Suites {
@@ -89,6 +100,10 @@ impl Suites {
                 path_style: &*pointers[7].cast(),
                 document: &*pointers[8].cast(),
                 app_context: &*pointers[9].cast(),
+                uid_utils: &*pointers[10].cast(),
+                counted: &*pointers[11].cast(),
+                layer: &*pointers[12].cast(),
+                undo: &*pointers[13].cast(),
             })
         }
     }
