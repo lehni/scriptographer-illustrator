@@ -19,10 +19,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("bundle") => bundle(args.iter().any(|arg| arg == "--release")),
-        Some("test-illustrator") => {
-            illustrator_test::run(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
-        }
-        _ => Err("usage: cargo xtask bundle [--release] | test-illustrator".to_owned()),
+        Some("test-illustrator") => illustrator_test::run(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join(".."),
+            args.get(1).map(String::as_str),
+        ),
+        _ => Err("usage: cargo xtask bundle [--release] | test-illustrator [name]".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

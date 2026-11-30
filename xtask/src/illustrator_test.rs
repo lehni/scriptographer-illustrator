@@ -23,13 +23,20 @@ use serde_json::{Value, json};
 const PORT: u16 = 7980;
 const ILLUSTRATOR: &str = "/Applications/Adobe Illustrator 2026/Adobe Illustrator.app";
 
-pub fn run(root: &Path) -> Result<(), String> {
+/// Runs the tests, or those whose file names start with `only`.
+pub fn run(root: &Path, only: Option<&str>) -> Result<(), String> {
     let dir = root.join("tests/illustrator");
     let mut files: Vec<_> = fs::read_dir(&dir)
         .map_err(|error| format!("reading {}: {error}", dir.display()))?
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "js"))
+        .filter(|path| {
+            only.is_none_or(|only| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(only))
+            })
+        })
         .collect();
     files.sort();
     let mut control = Control::connect()?;
