@@ -427,6 +427,14 @@ impl Overlay {
         let Some(view) = self.view() else {
             return;
         };
+        // What was drawn for another zoom shows only once drawn again, as what the draw handlers
+        // draw in the view's points would show scaled:
+        if self.drawn_for.is_some_and(|(_, drawn)| {
+            let scale = |m: [f64; 6]| (m[0] * m[3] - m[1] * m[2]).abs();
+            (scale(drawn.matrix) - scale(view.matrix)).abs() > 1e-9 * scale(view.matrix)
+        }) {
+            return;
+        }
         let drawer_suite = self.drawer.suite;
         let [a, b, c, d, tx, ty] = view.matrix;
         let mut port = None;

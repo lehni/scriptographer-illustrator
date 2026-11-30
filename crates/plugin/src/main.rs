@@ -155,6 +155,8 @@ fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sd
             repaint();
         } else if kind == sdk::kAIArtSelectionChangedNotifier {
             document_changed();
+        } else if kind == sdk::kAIDocumentViewChangedNotifier {
+            view_changed();
         }
     } else if caller == sdk::kCallerAIMenu && selector == sdk::kSelectorAIGoMenuItem {
         // SAFETY: menu messages come with a menu message.
@@ -252,6 +254,7 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             c"Scriptographer Artwork",
             sdk::kAIArtSelectionChangedNotifier,
         ),
+        (c"Scriptographer View", sdk::kAIDocumentViewChangedNotifier),
     ] {
         let mut handle = std::ptr::null_mut();
         check(call!(notifier.AddNotifier(
@@ -633,6 +636,19 @@ fn document_changed() {
         && let Ok(mut console) = console.try_borrow_mut()
     {
         console.reload_overlay();
+    }
+}
+
+/// The user zoomed or scrolled: the scripts' draw handlers draw for the new view before
+/// Illustrator draws it, as what they draw in the view's points would show scaled.
+fn view_changed() {
+    let console =
+        PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));
+    if let Some(console) = console
+        && let Ok(mut console) = console.try_borrow_mut()
+    {
+        let _context = console.context();
+        console.redraw_overlay();
     }
 }
 
