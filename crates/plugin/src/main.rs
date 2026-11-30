@@ -10,6 +10,7 @@ mod egui_view;
 mod keys;
 mod log;
 mod overlay;
+mod palettes;
 mod panel;
 mod scripts;
 mod suites;
@@ -41,6 +42,8 @@ struct Plugin {
     /// The scripts' and the console's panels, made once Illustrator has started, destroyed when
     /// it shuts down.
     panels: Vec<Panel>,
+    /// The script's palettes, as panels.
+    palettes: palettes::Palettes,
     /// The overlay's annotator, added at startup, until the console takes it.
     overlay: Option<overlay::Overlay>,
     /// The control channel, when Illustrator started with one.
@@ -239,6 +242,7 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             plugin,
             menu_items,
             panels: Vec::new(),
+            palettes: palettes::Palettes::default(),
             overlay: overlay::Overlay::add(plugin, &suites),
             control,
             console: None,
@@ -312,6 +316,13 @@ fn panel_ui(
                 if let Ok(mut console) = console.try_borrow_mut() {
                     draw(ui, &mut console);
                 }
+                // What the panel ran may have opened palettes:
+                if console
+                    .try_borrow()
+                    .is_ok_and(|console| console.has_palettes_to_show())
+                {
+                    after_console();
+                }
             }
             Err(error) => {
                 ui.label(format!("The runtime failed to start: {error}"));
@@ -343,6 +354,50 @@ fn show_panel(at: usize) {
     });
 }
 
+/// After the console ran something: shows the palettes the script opened or changed, and draws
+/// the panels again. Skipped while the plug-in's state is in use further up, as when a panel
+/// draws for the first time while it's being made.
+pub fn after_console() {
+    PLUGIN.with(|state| {
+        let Ok(mut state) = state.try_borrow_mut() else {
+            return;
+        };
+        let Some(Plugin {
+            suites,
+            plugin,
+            palettes,
+            console: Some(console),
+            ..
+        }) = state.as_mut()
+        else {
+            return;
+        };
+        let changed = console
+            .try_borrow_mut()
+            .map(|mut console| console.take_palettes())
+            .unwrap_or_default();
+        if !changed.is_empty() {
+            palettes.show(*plugin, suites, console, changed);
+        }
+    });
+    repaint();
+}
+
+/// The user closed a palette's panel: the script's palette closes.
+pub fn palette_closed(panel: sdk::AIPanelRef) {
+    let closed = PLUGIN.with(|state| {
+        let mut state = state.try_borrow_mut().ok()?;
+        let plugin = state.as_mut()?;
+        Some((plugin.palettes.close(panel)?, plugin.console.clone()?))
+    });
+    if let Some((id, console)) = closed
+        && let Ok(mut console) = console.try_borrow_mut()
+    {
+        console.palette_event(id, scriptographer_runtime::PaletteEvent::Close);
+    }
+    after_console();
+}
+
 /// Draws the panels again, as what they show changed outside their own events.
 fn repaint() {
     PLUGIN.with_borrow(|state| {
@@ -371,7 +426,7 @@ fn script_message(selector: &CStr, message: &mut sdk::AIScriptMessage) -> Result
         Err(_) => "Error: the console is busy".to_owned(),
     };
     unicode::assign(suites.unicode_string, &mut message.outParam, &output);
-    repaint();
+    after_console();
     Ok(())
 }
 
@@ -399,7 +454,7 @@ fn live_effect(selector: &CStr, message: *mut c_void) -> Result<(), sdk::ASErr> 
         effects::go(&mut console, &suites, message)?;
     }
     drop(console);
-    repaint();
+    after_console();
     Ok(())
 }
 
@@ -421,7 +476,7 @@ fn poll_control() {
             plugin.control = Some(control);
         }
     });
-    repaint();
+    after_console();
 }
 
 /// Gives a key typed on the canvas to the script, when its tool handles keys. Returns whether it
@@ -444,7 +499,7 @@ fn key_event(key: keys::Key) -> bool {
     let _context = suites::AppContext::push(&suites, plugin);
     console.tool_event(ToolEvent::Key(key));
     drop(console);
-    repaint();
+    after_console();
     true
 }
 
@@ -457,12 +512,19 @@ fn tool_event(event: ToolEvent) {
     {
         console.tool_event(event);
     }
-    repaint();
+    after_console();
 }
 
 fn destroy_panels() {
     PLUGIN.with_borrow_mut(|state| {
-        if let Some(Plugin { suites, panels, .. }) = state {
+        if let Some(Plugin {
+            suites,
+            panels,
+            palettes,
+            ..
+        }) = state
+        {
+            palettes.destroy(suites);
             for panel in panels.drain(..) {
                 panel.destroy(suites);
             }

@@ -98,6 +98,17 @@ impl Panel {
         self.view.request_repaint(0.0);
     }
 
+    /// Whether this is Illustrator's panel `panel`.
+    pub fn is(&self, panel: sdk::AIPanelRef) -> bool {
+        self.panel == panel
+    }
+
+    /// Has Illustrator call `closed` when the user closes the panel.
+    pub fn on_closed(&self, suites: &Suites, closed: extern "C" fn(sdk::AIPanelRef)) {
+        let panel_suite = suites.panel;
+        call!(panel_suite.SetClosedNotifyProc(self.panel, Some(closed)));
+    }
+
     pub fn show(&self, suites: &Suites) {
         let panel_suite = suites.panel;
         call!(panel_suite.Show(self.panel, 1));

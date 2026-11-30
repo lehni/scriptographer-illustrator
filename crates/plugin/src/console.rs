@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use illustrator_sdk as sdk;
 use scriptographer_runtime::{
-    Engine, Error, Modifiers, MouseEvent, Runtime, Scope, Setup, V8, Value, call_bundle, method,
-    object, truthy,
+    Engine, Error, Modifiers, MouseEvent, PaletteEvent, Runtime, Scope, Setup, V8, Value,
+    call_bundle, method, object, truthy,
 };
 use serde_json::Value as Json;
 
@@ -25,6 +25,8 @@ pub struct Console {
     plugin: sdk::SPPluginRef,
     runtime: Runtime<V8>,
     scope: Scope<Handle>,
+    /// The palettes the script opened or changed since the host last took them.
+    palettes: Vec<Json>,
     /// What the items' draw handlers draw over the artwork, when Illustrator can show it.
     overlay: Option<Overlay>,
     input: String,
@@ -63,6 +65,7 @@ impl Console {
             runtime,
             scope,
             overlay,
+            palettes: Vec::new(),
             input: String::new(),
             input_lines: 2,
             lines: Vec::new(),
@@ -273,7 +276,29 @@ impl Console {
         for error in [result.err(), written.err()].into_iter().flatten() {
             self.lines.push(Line::Error(error.to_string()));
         }
+        match self.runtime.take_palettes() {
+            Ok(palettes) => self.palettes.extend(palettes),
+            Err(error) => self.lines.push(Line::Error(error.to_string())),
+        }
         self.redraw_overlay();
+    }
+
+    /// Whether the script opened or changed palettes the host hasn't shown yet.
+    pub fn has_palettes_to_show(&self) -> bool {
+        !self.palettes.is_empty()
+    }
+
+    /// The palettes the script opened or changed since the last call, each `{id, title, components}`.
+    pub fn take_palettes(&mut self) -> Vec<Json> {
+        std::mem::take(&mut self.palettes)
+    }
+
+    /// Sends what the user did in palette `id` to the script, and writes what it changed back.
+    pub fn palette_event(&mut self, id: u64, event: PaletteEvent) {
+        let _context = crate::suites::AppContext::push(&self.suites, self.plugin);
+        let result = bridge::refresh(&mut self.runtime, &self.scope)
+            .and_then(|()| self.runtime.palette_event(id, event));
+        self.finish(result);
     }
 
     /// The console's panel, as the original Scriptographer's console was: a multi-line field on
