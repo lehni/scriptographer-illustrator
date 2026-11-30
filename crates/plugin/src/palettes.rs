@@ -72,7 +72,6 @@ impl Palettes {
             if let Some(view) = self.views.iter().find(|view| view.title == title) {
                 *view.state.borrow_mut() = state;
                 view.window.show();
-                view.window.repaint();
                 continue;
             }
             let state = Rc::new(RefCell::new(state));

@@ -62,21 +62,24 @@ impl PaletteWindow {
         std::ptr::eq(Retained::as_ptr(&self.window).cast(), window)
     }
 
+    /// Brings it up, painted: what it painted before it was on screen doesn't show.
     pub fn show(&self) {
         self.window.orderFront(None);
+        self.view.request_repaint(0.0);
     }
 
     pub fn hide(&self) {
         self.window.orderOut(None);
     }
 
-    pub fn repaint(&self) {
-        self.view.request_repaint(0.0);
-    }
-
     /// Makes its content `width` × `height` points, and dark or light as Illustrator is.
     pub fn fit(&self, width: f64, height: f64, dark: bool) {
-        self.window.setContentSize(NSSize::new(width, height));
+        let size = NSSize::new(width, height);
+        if self.view.frame().size != size {
+            self.window.setContentSize(size);
+            // The frame that fitted it was laid out for the old size:
+            self.view.request_repaint(0.0);
+        }
         // SAFETY: constants AppKit defines.
         let name = unsafe {
             if dark {

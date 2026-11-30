@@ -3,7 +3,7 @@
 //! repaints when egui asks, and follows its frame and its window's scale.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ptr::NonNull,
     time::{Duration, Instant},
 };
@@ -37,6 +37,9 @@ pub struct Ivars {
     /// The view's backing layer, which wgpu draws into.
     layer: Retained<CAMetalLayer>,
     state: RefCell<State>,
+    /// A repaint is scheduled with `performSelector:withObject:afterDelay:`. Kept out of `state`,
+    /// so one asked for while a frame paints isn't lost.
+    is_repaint_scheduled: Cell<bool>,
 }
 
 struct State {
@@ -46,8 +49,6 @@ struct State {
     is_focused: bool,
     start: Instant,
     gpu: Option<Gpu>,
-    /// A repaint is scheduled with `performSelector:withObject:afterDelay:`.
-    is_repaint_scheduled: bool,
 }
 
 /// The view's Metal surface and egui's renderer on it, made on the first paint in a window.
@@ -289,9 +290,7 @@ define_class!(
 
         #[unsafe(method(repaint))]
         fn repaint(&self) {
-            if let Ok(mut state) = self.ivars().state.try_borrow_mut() {
-                state.is_repaint_scheduled = false;
-            }
+            self.ivars().is_repaint_scheduled.set(false);
             self.paint();
         }
     }
@@ -317,8 +316,8 @@ impl EguiView {
                 is_focused: false,
                 start: Instant::now(),
                 gpu: None,
-                is_repaint_scheduled: false,
             }),
+            is_repaint_scheduled: Cell::new(false),
         });
         // SAFETY: NSView's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -357,14 +356,9 @@ impl EguiView {
     /// Paints on a later turn of the run loop: for egui's own timers (a blinking cursor, an
     /// animation), and when a paint is asked for while one runs.
     pub fn request_repaint(&self, delay: f64) {
-        let Ok(mut state) = self.ivars().state.try_borrow_mut() else {
-            return;
-        };
-        if state.is_repaint_scheduled {
+        if self.ivars().is_repaint_scheduled.replace(true) {
             return;
         }
-        state.is_repaint_scheduled = true;
-        drop(state);
         // In the common modes, so the view repaints during live resizes and drags too.
         // SAFETY: `repaint` is the view's own method, taking no argument; the mode is AppKit's.
         unsafe {
