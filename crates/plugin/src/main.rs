@@ -44,7 +44,7 @@ struct Plugin {
     /// The scripts' and the console's panels, made once Illustrator has started, destroyed when
     /// it shuts down.
     panels: Vec<Panel>,
-    /// The timer that ticks for the scripts' timers and the control channel.
+    /// The timer that ticks for the scripts' timers.
     _ticker: Option<suites::OptionalSuite<sdk::AITimerSuite>>,
     /// The script's palettes, as panels.
     palettes: palettes::Palettes,
@@ -226,7 +226,7 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
         )))?;
     }
     let ticker = start_ticker(plugin, &suites);
-    let control = control::Control::start().unwrap_or_else(|error| {
+    let control = control::Control::start(poll_control).unwrap_or_else(|error| {
         log::line(&format!("Startup: the control channel failed: {error}"));
         None
     });
@@ -516,8 +516,7 @@ fn draw_overlay(message: &sdk::AIAnnotatorMessage) {
     }
 }
 
-/// Answers the control channel's requests.
-/// Adds the timer that ticks for the scripts and the control channel, during startup: each tick,
+/// Adds the timer that ticks for the scripts' timers, during startup: each tick,
 /// as Illustrator has 60 a second. None without Illustrator's timer suite.
 fn start_ticker(
     plugin: sdk::SPPluginRef,
@@ -547,9 +546,8 @@ fn start_ticker(
     Some(timer)
 }
 
-/// Each tick: the control channel's requests, and the scripts' timers that are due.
+/// Each tick: the scripts' timers that are due.
 fn tick() {
-    poll_control();
     let console =
         PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));
     let ran = console.is_some_and(|console| {
@@ -564,16 +562,26 @@ fn tick() {
     }
 }
 
+/// Answers the control channel's requests.
 fn poll_control() {
     // Taken out while it runs, as what it runs may send the plug-in messages:
-    let Some((suites, Some(mut control), Some(console))) = PLUGIN.with_borrow_mut(|state| {
-        state
-            .as_mut()
-            .map(|plugin| (plugin.suites, plugin.control.take(), plugin.console.clone()))
-    }) else {
+    let Some((suites, plugin, Some(mut control), Some(console))) =
+        PLUGIN.with_borrow_mut(|state| {
+            state.as_mut().map(|plugin| {
+                (
+                    plugin.suites,
+                    plugin.plugin,
+                    plugin.control.take(),
+                    plugin.console.clone(),
+                )
+            })
+        })
+    else {
         return;
     };
     if let Ok(mut console) = console.try_borrow_mut() {
+        // Outside Illustrator's messages, what a request changes needs its context:
+        let _context = suites::AppContext::push(&suites, plugin);
         control.poll(&suites, &mut console);
     }
     PLUGIN.with_borrow_mut(|state| {

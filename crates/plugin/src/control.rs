@@ -1,7 +1,9 @@
 //! The control channel, for tests and other tools that drive the plug-in without Illustrator in
 //! front: when Illustrator starts with `SCRIPTOGRAPHER_CONTROL` set to a port, the plug-in takes
-//! JSON lines on that port of 127.0.0.1, polled by an Illustrator timer, and answers each with a
-//! line of `{"result": …}` or `{"error": …}`.
+//! JSON lines on that port of 127.0.0.1, polled by a timer of its own, and answers each with a
+//! line of `{"result": …}` or `{"error": …}`. Its requests run as the panels' events do, outside
+//! Illustrator's messages, so what one changes is one undo step. Illustrator then can't come to
+//! the front, so tests don't take over the screen.
 //!
 //! Methods: `{"method": "run", "source": …}` runs PaperScript in the console and gives what it
 //! printed; `newDocument` makes an RGB document; `closeDocument` closes the current one without
@@ -9,6 +11,12 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::ptr::NonNull;
+
+use block2::RcBlock;
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
 
 use illustrator_sdk as sdk;
 use serde_json::{Value, json};
@@ -20,6 +28,7 @@ use crate::unicode::UnicodeString;
 pub struct Control {
     listener: TcpListener,
     connections: Vec<Connection>,
+    timer: Retained<NSTimer>,
 }
 
 struct Connection {
@@ -28,10 +37,16 @@ struct Connection {
     pending: Vec<u8>,
 }
 
+impl Drop for Control {
+    fn drop(&mut self) {
+        self.timer.invalidate();
+    }
+}
+
 impl Control {
-    /// Listens on the port `SCRIPTOGRAPHER_CONTROL` names, when it's set, polled by the plug-in's
-    /// timer.
-    pub fn start() -> Result<Option<Self>, String> {
+    /// Listens on the port `SCRIPTOGRAPHER_CONTROL` names, when it's set, with `poll` called on
+    /// each tick of its timer.
+    pub fn start(poll: fn()) -> Result<Option<Self>, String> {
         let Ok(port) = std::env::var("SCRIPTOGRAPHER_CONTROL") else {
             return Ok(None);
         };
@@ -43,11 +58,21 @@ impl Control {
         listener
             .set_nonblocking(true)
             .map_err(|error| error.to_string())?;
-        let control = Self {
+        let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+        NSApplication::sharedApplication(mtm)
+            .setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+        let block = RcBlock::new(move |_: NonNull<NSTimer>| poll());
+        // SAFETY: the block only calls `poll`; the timer stays with this struct, which stops it.
+        let timer =
+            unsafe { NSTimer::timerWithTimeInterval_repeats_block(1.0 / 60.0, true, &block) };
+        // In the common modes, so requests are answered during Illustrator's own loops too.
+        // SAFETY: a timer and Foundation's constant mode, on the main thread's run loop.
+        unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        Ok(Some(Self {
             listener,
             connections: Vec::new(),
-        };
-        Ok(Some(control))
+            timer,
+        }))
     }
 
     /// Takes new connections, and answers the requests that came in.
