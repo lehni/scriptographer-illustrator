@@ -159,34 +159,27 @@ impl Overlay {
     }
 }
 
-/// The part of `pixels` the draw handlers drew in, as a PNG, with where it goes in the view;
-/// none when they drew nothing.
+/// What the draw handlers drew, as a PNG, with where it goes in the view; none when they drew
+/// nothing.
 fn encode(view: View, pixels: &Pixels) -> Option<Drawn> {
-    let (width, height) = (usize::from(pixels.width()), usize::from(pixels.height()));
-    let rgba = pixels.rgba();
-    let alpha = |x: usize, y: usize| rgba.get((y * width + x) * 4 + 3).copied().unwrap_or(0);
-    let rows: Vec<usize> = (0..height)
-        .filter(|&y| (0..width).any(|x| alpha(x, y) != 0))
-        .collect();
-    let (&top, &bottom) = (rows.first()?, rows.last()?);
-    let left = (0..width).find(|&x| (top..=bottom).any(|y| alpha(x, y) != 0))?;
-    let right = (0..width)
-        .rev()
-        .find(|&x| (top..=bottom).any(|y| alpha(x, y) != 0))?;
+    if pixels.width() == 0 || pixels.height() == 0 {
+        return None;
+    }
     // Whole points, so the image sits exactly where it was drawn and doesn't shift by a pixel as
     // what's drawn changes:
-    let step = (view.pixel_ratio.round() as usize).max(1);
-    let (left, top) = (left - left % step, top - top % step);
-    let right = ((right / step + 1) * step).min(width) - 1;
-    let bottom = ((bottom / step + 1) * step).min(height) - 1;
+    let step = (view.pixel_ratio.round() as u32).max(1);
+    let (x, y) = (u32::from(pixels.origin.0), u32::from(pixels.origin.1));
+    let (left, top) = (x - x % step, y - y % step);
+    let right = (x + u32::from(pixels.width())).div_ceil(step) * step;
+    let bottom = (y + u32::from(pixels.height())).div_ceil(step) * step;
     // Straight alpha, as PNGs have it:
-    let mut samples = Vec::with_capacity((right - left + 1) * (bottom - top + 1) * 4);
-    for y in top..=bottom {
-        for pixel in rgba
-            .get((y * width + left) * 4..(y * width + right + 1) * 4)?
-            .as_chunks::<4>()
-            .0
-        {
+    let mut samples = Vec::with_capacity(((right - left) * (bottom - top) * 4) as usize);
+    for y in top..bottom {
+        for x in left..right {
+            let pixel = match (u16::try_from(x), u16::try_from(y)) {
+                (Ok(x), Ok(y)) => pixels.pixel(x, y),
+                _ => [0; 4],
+            };
             let a = pixel[3];
             let straight = |c: u8| {
                 if a == 0 {
@@ -206,19 +199,18 @@ fn encode(view: View, pixels: &Pixels) -> Option<Drawn> {
     let mut png = Vec::new();
     craft_png::write_8bit(
         &mut png,
-        (right - left + 1) as u32,
-        (bottom - top + 1) as u32,
+        right - left,
+        bottom - top,
         craft_png::Layout::Rgba,
         &samples,
     )
     .ok()?;
-    let ratio = view.pixel_ratio;
-    let point = |pixel: usize| (pixel as f64 / ratio).round() as i32;
+    let point = |pixel: u32| (pixel / step) as i32;
     let rect = sdk::AIRect {
         left: point(left),
         top: point(top),
-        right: point(right + 1),
-        bottom: point(bottom + 1),
+        right: point(right),
+        bottom: point(bottom),
     };
     Some(Drawn { png, rect })
 }
