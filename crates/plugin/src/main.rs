@@ -10,6 +10,7 @@ mod egui_view;
 mod keys;
 mod log;
 mod overlay;
+mod palette_window;
 mod palettes;
 mod panel;
 mod script;
@@ -365,7 +366,6 @@ pub fn after_console() {
         };
         let Some(Plugin {
             suites,
-            plugin,
             palettes,
             console: Some(console),
             ..
@@ -377,9 +377,9 @@ pub fn after_console() {
             .try_borrow_mut()
             .map(|mut console| (console.take_palettes(), console.take_ended()))
             .unwrap_or_default();
-        palettes.forget(suites, &ended);
+        palettes.forget(&ended);
         if !changed.is_empty() {
-            palettes.show(*plugin, suites, console, changed);
+            palettes.show(suites, console, changed);
         }
     });
     repaint();
@@ -417,28 +417,12 @@ fn give_effects() {
     }
 }
 
-/// The user picked an entry of a palette's menu: the script's palette gets the click.
-pub fn palette_picked(panel: sdk::AIPanelRef, item: u32) {
-    let picked = PLUGIN.with(|state| {
-        let state = state.try_borrow().ok()?;
-        let plugin = state.as_ref()?;
-        let (id, name) = plugin.palettes.picked(panel, item)?;
-        Some((id, name, plugin.console.clone()?))
-    });
-    if let Some((id, name, console)) = picked
-        && let Ok(mut console) = console.try_borrow_mut()
-    {
-        console.palette_event(id, scriptographer_runtime::PaletteEvent::Click(name));
-    }
-    after_console();
-}
-
 /// The user closed a palette's panel: the script's palette closes.
-pub fn palette_closed(panel: sdk::AIPanelRef) {
+pub fn palette_closed(window: *const c_void) {
     let closed = PLUGIN.with(|state| {
         let mut state = state.try_borrow_mut().ok()?;
         let plugin = state.as_mut()?;
-        Some((plugin.palettes.close(panel)?, plugin.console.clone()?))
+        Some((plugin.palettes.close(window)?, plugin.console.clone()?))
     });
     if let Some((id, console)) = closed
         && let Ok(mut console) = console.try_borrow_mut()
@@ -645,7 +629,7 @@ fn destroy_panels() {
             ..
         }) = state
         {
-            palettes.destroy(suites);
+            palettes.destroy();
             for panel in panels.drain(..) {
                 panel.destroy(suites);
             }

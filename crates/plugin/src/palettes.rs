@@ -1,19 +1,18 @@
-//! The scripts' palettes (`new Palette`) as Illustrator panels, one per title, so Illustrator keeps
-//! where the user put them. Their components lay out as VectorCraft's and Scriptographer's: labels
+//! The scripts' palettes (`new Palette`) as floating windows, one per title, so they open where the
+//! user last put them (`palette_window.rs`). Their components lay out as VectorCraft's and Scriptographer's: labels
 //! with a colon, right-aligned in a column as wide as the widest one, then fields as wide as their
 //! `width`, or their `length` in H's. What the user changes goes to the script at once; closing the
-//! panel closes the palette.
+//! window closes the palette. Its menu entries are in its menu, behind the button in its corner.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use illustrator_sdk as sdk;
 use scriptographer_runtime::PaletteEvent;
 use serde_json::{Map, Value, json};
 
 use crate::console::Console;
 use crate::egui_view;
-use crate::panel::Panel;
+use crate::palette_window::PaletteWindow;
 use crate::suites::Suites;
 use crate::theme::Tokens;
 
@@ -26,19 +25,18 @@ pub struct Palettes {
     views: Vec<View>,
 }
 
-/// A palette's panel, which shows the palette of its title the script last opened.
+/// A palette's window, which shows the palette of its title the script last opened.
 struct View {
     title: String,
-    panel: Panel,
+    window: Rc<PaletteWindow>,
     state: Rc<RefCell<State>>,
 }
 
 struct State {
     /// The palette's script and its id in the script's runtime; none once it's closed.
     id: Option<(u64, u64)>,
-    /// The palette's panel, once made, which takes the size of its components, as the original
-    /// Scriptographer's palettes did.
-    panel: sdk::AIPanelRef,
+    /// The size of its components the window last took, as the original Scriptographer's
+    /// palettes did.
     size: Option<egui::Vec2>,
     components: Vec<Value>,
     values: Map<String, Value>,
@@ -48,7 +46,6 @@ impl Palettes {
     /// Shows the palettes the script reported as new or changed, each `{id, title, components}`.
     pub fn show(
         &mut self,
-        plugin: sdk::SPPluginRef,
         suites: &Suites,
         console: &Rc<RefCell<Console>>,
         changed: Vec<(u64, Value)>,
@@ -66,129 +63,70 @@ impl Palettes {
                 .iter()
                 .filter_map(|c| Some((c["name"].as_str()?.to_owned(), c["value"].clone())))
                 .collect();
-            if let Some(view) = self.views.iter().find(|view| view.title == title) {
-                let panel = view.state.borrow().panel;
-                *view.state.borrow_mut() = State {
-                    id: Some(id),
-                    components,
-                    values,
-                    panel,
-                    size: None,
-                };
-                set_menu(suites, &view.panel, &view.state.borrow().components);
-                view.panel.show(suites);
-                view.panel.repaint();
-                continue;
-            }
-            let state = Rc::new(RefCell::new(State {
+            let state = State {
                 id: Some(id),
                 components,
                 values,
-                panel: std::ptr::null_mut(),
                 size: None,
-            }));
-            let ui = palette_ui(*suites, console.clone(), state.clone());
-            match Panel::create(
-                plugin,
-                suites,
-                &format!("com.scriptographer.palette.{title}"),
-                &title,
-                ui,
-            ) {
-                Ok(panel) => {
-                    panel.on_closed(suites, closed);
-                    state.borrow_mut().panel = panel.raw();
-                    set_menu(suites, &panel, &state.borrow().components);
-                    self.views.push(View {
-                        title,
-                        panel,
-                        state,
-                    });
-                }
-                Err(error) => crate::log::line(&format!(
-                    "The palette {title} failed: {}",
-                    crate::suites::error_name(error)
-                )),
+            };
+            if let Some(view) = self.views.iter().find(|view| view.title == title) {
+                *view.state.borrow_mut() = state;
+                view.window.show();
+                view.window.repaint();
+                continue;
             }
+            let state = Rc::new(RefCell::new(state));
+            // The window draws itself through the view, which needs it to fit it to its content:
+            let shared = Rc::new(RefCell::new(None::<std::rc::Weak<PaletteWindow>>));
+            let ui = palette_ui(*suites, console.clone(), state.clone(), shared.clone());
+            let Some(window) = PaletteWindow::new(&title, ui, crate::palette_closed) else {
+                continue;
+            };
+            let window = Rc::new(window);
+            *shared.borrow_mut() = Some(Rc::downgrade(&window));
+            window.show();
+            self.views.push(View {
+                title,
+                window,
+                state,
+            });
         }
     }
 
-    /// The id of the palette whose panel the user closed, which is closed now.
-    pub fn close(&mut self, panel: sdk::AIPanelRef) -> Option<(u64, u64)> {
-        let view = self.views.iter().find(|view| view.panel.is(panel))?;
+    /// The id of the palette whose window the user closed, which is closed now.
+    pub fn close(&mut self, window: *const std::ffi::c_void) -> Option<(u64, u64)> {
+        let view = self.views.iter().find(|view| view.window.is(window))?;
         view.state.borrow_mut().id.take()
     }
 
-    /// The id of the palette whose panel's menu the user picked `item` in, and the name of its
-    /// component.
-    pub fn picked(&self, panel: sdk::AIPanelRef, item: u32) -> Option<((u64, u64), String)> {
-        let view = self.views.iter().find(|view| view.panel.is(panel))?;
-        let state = view.state.borrow();
-        let component = state
-            .components
-            .get(usize::try_from(item).ok()?.checked_sub(1)?)?;
-        Some((state.id?, component["name"].as_str()?.to_owned()))
-    }
-
     /// Hides the palettes of the scripts that ended.
-    pub fn forget(&mut self, suites: &Suites, ended: &[u64]) {
+    pub fn forget(&mut self, ended: &[u64]) {
         for view in &self.views {
             let mut state = view.state.borrow_mut();
             if state.id.is_some_and(|(script, _)| ended.contains(&script)) {
                 state.id = None;
-                view.panel.hide(suites);
+                view.window.hide();
             }
         }
     }
 
-    /// Illustrator requires panels to be destroyed when it shuts down.
-    pub fn destroy(&mut self, suites: &Suites) {
-        for view in self.views.drain(..) {
-            view.panel.destroy(suites);
-        }
+    /// Closes the windows, as Illustrator shuts down.
+    pub fn destroy(&mut self) {
+        self.views.clear();
     }
 }
 
-/// The panel's menu: the palette's menu entries and separators, each by its component's index + 1.
-fn set_menu(suites: &Suites, panel: &Panel, components: &[Value]) {
-    let items: Vec<(u32, Option<String>, bool)> = components
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| is_menu(c) && c["visible"].as_bool() != Some(false))
-        .map(|(index, c)| {
-            let text = (c["type"] != "menu-separator").then(|| {
-                c["label"]
-                    .as_str()
-                    .map_or_else(|| text(&c["value"]), str::to_owned)
-            });
-            (
-                index as u32 + 1,
-                text,
-                c["enabled"].as_bool().unwrap_or(true),
-            )
-        })
-        .collect();
-    panel.set_menu(suites, &items, picked);
-}
-
-/// Illustrator's notification that the user picked an entry of a palette's menu.
-extern "C" fn picked(panel: sdk::AIPanelRef, item: u32) {
-    let _ = std::panic::catch_unwind(|| crate::palette_picked(panel, item));
-}
-
-/// Illustrator's notification that the user closed a panel.
-extern "C" fn closed(panel: sdk::AIPanelRef) {
-    let _ = std::panic::catch_unwind(|| crate::palette_closed(panel));
-}
-
-/// A palette panel's UI: its components, and what the user did with them, sent to the script.
+/// A palette's UI: its menu button when it has menu entries, its components, and what the user did
+/// with them, sent to the script. Its window takes the size of what it shows.
 fn palette_ui(
     suites: Suites,
     console: Rc<RefCell<Console>>,
     state: Rc<RefCell<State>>,
+    window: Rc<RefCell<Option<std::rc::Weak<PaletteWindow>>>>,
 ) -> egui_view::Ui {
     Box::new(move |ui| {
-        Tokens::read(&suites).apply(ui.ctx());
+        let tokens = Tokens::read(&suites);
+        tokens.apply(ui.ctx());
         let mut events = Vec::new();
         let id = {
             let mut state = state.borrow_mut();
@@ -196,12 +134,12 @@ fn palette_ui(
                 id,
                 components,
                 values,
-                panel,
                 size,
             } = &mut *state;
             let layout = Layout::new(ui, components);
             let mut content = egui::Vec2::ZERO;
             egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
+                menu(ui, components, &mut events);
                 for c in components.iter() {
                     let Some(name) = c["name"].as_str() else {
                         continue;
@@ -219,11 +157,17 @@ fn palette_ui(
                 }
                 content = ui.min_rect().size();
             });
-            // The panel as large as its components and their margins:
+            // The window as large as its components and their margins:
             let fitting = content + egui::vec2(16.0, 16.0);
-            if !panel.is_null() && *size != Some(fitting) {
+            if *size != Some(fitting)
+                && let Some(window) = window.borrow().as_ref().and_then(std::rc::Weak::upgrade)
+            {
                 *size = Some(fitting);
-                crate::panel::fit(&suites, *panel, fitting);
+                window.fit(
+                    fitting.x.ceil().into(),
+                    fitting.y.ceil().into(),
+                    tokens.dark,
+                );
             }
             *id
         };
@@ -237,6 +181,37 @@ fn palette_ui(
         }
         crate::after_console();
     })
+}
+
+/// The palette's menu, behind a button in its top right corner, when it has menu entries: picking
+/// one clicks it.
+fn menu(ui: &mut egui::Ui, components: &[Value], events: &mut Vec<PaletteEvent>) {
+    let entries: Vec<&Value> = components
+        .iter()
+        .filter(|c| is_menu(c) && c["visible"].as_bool() != Some(false))
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        ui.menu_button("≡", |ui| {
+            for c in entries {
+                if c["type"] == "menu-separator" {
+                    ui.separator();
+                    continue;
+                }
+                let label = c["label"]
+                    .as_str()
+                    .map_or_else(|| text(&c["value"]), str::to_owned);
+                let enabled = c["enabled"].as_bool().unwrap_or(true);
+                if ui.add_enabled(enabled, egui::Button::new(label)).clicked()
+                    && let Some(name) = c["name"].as_str()
+                {
+                    events.push(PaletteEvent::Click(name.to_owned()));
+                }
+            }
+        });
+    });
 }
 
 /// What the user did with a component: a new value, and whether it goes to the script now (a

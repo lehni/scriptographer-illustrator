@@ -8,7 +8,7 @@ use illustrator_sdk as sdk;
 
 use crate::{
     egui_view::{EguiView, Ui},
-    suites::{OptionalSuite, Suites, call, check},
+    suites::{Suites, call, check},
     unicode::UnicodeString,
 };
 
@@ -98,67 +98,6 @@ impl Panel {
         self.view.request_repaint(0.0);
     }
 
-    /// Illustrator's panel.
-    pub fn raw(&self) -> sdk::AIPanelRef {
-        self.panel
-    }
-
-    /// Whether this is Illustrator's panel `panel`.
-    pub fn is(&self, panel: sdk::AIPanelRef) -> bool {
-        self.panel == panel
-    }
-
-    /// Has Illustrator call `closed` when the user closes the panel.
-    pub fn on_closed(&self, suites: &Suites, closed: extern "C" fn(sdk::AIPanelRef)) {
-        let panel_suite = suites.panel;
-        call!(panel_suite.SetClosedNotifyProc(self.panel, Some(closed)));
-    }
-
-    /// Gives the panel a menu of `items`, each an id, its text (none for a separator) and whether
-    /// it's enabled, which calls `picked` with the id the user picked; no menu without items.
-    pub fn set_menu(
-        &self,
-        suites: &Suites,
-        items: &[(u32, Option<String>, bool)],
-        picked: extern "C" fn(sdk::AIPanelRef, u32),
-    ) {
-        let Some(menus) = OptionalSuite::<sdk::AIPanelFlyoutMenuSuite>::acquire(
-            suites.basic,
-            sdk::kAIPanelFlyoutMenuSuite,
-            sdk::kAIPanelFlyoutMenuSuiteVersion,
-        ) else {
-            return;
-        };
-        let (panel_suite, menu_suite) = (suites.panel, menus.suite);
-        let mut old = std::ptr::null_mut();
-        call!(panel_suite.GetFlyoutMenu(self.panel, &mut old));
-        let mut menu = std::ptr::null_mut();
-        if !items.is_empty() && call!(menu_suite.Create(&mut menu)) == 0 {
-            for (id, text, enabled) in items {
-                match text {
-                    Some(text) => {
-                        let text = UnicodeString::new(suites.unicode_string, text);
-                        call!(menu_suite.AppendItem(menu, *id, text.raw()));
-                        call!(menu_suite.SetItemEnabled(menu, *id, u8::from(*enabled)));
-                    }
-                    None => {
-                        call!(menu_suite.AppendSeparator(menu, *id));
-                    }
-                }
-            }
-            call!(panel_suite.SetFlyoutMenuProc(self.panel, Some(picked)));
-        }
-        call!(panel_suite.SetFlyoutMenu(self.panel, menu));
-        if !old.is_null() {
-            call!(menu_suite.Destroy(old));
-        }
-    }
-
-    pub fn hide(&self, suites: &Suites) {
-        let panel_suite = suites.panel;
-        call!(panel_suite.Show(self.panel, 0));
-    }
-
     pub fn show(&self, suites: &Suites) {
         let panel_suite = suites.panel;
         call!(panel_suite.Show(self.panel, 1));
@@ -177,16 +116,4 @@ impl Panel {
         self.view.removeFromSuperview();
         call!(panel_suite.Destroy(self.panel));
     }
-}
-
-/// Makes `panel` `size` points large, its least and preferred size too, as palettes are.
-pub fn fit(suites: &Suites, panel: sdk::AIPanelRef, size: egui::Vec2) {
-    let panel_suite = suites.panel;
-    let size = sdk::AISize {
-        width: size.x.ceil().into(),
-        height: size.y.ceil().into(),
-    };
-    call!(panel_suite.SetMinimumSize(panel, &size));
-    call!(panel_suite.SetPreferredSizes(panel, &size));
-    call!(panel_suite.SetSize(panel, &size));
 }
