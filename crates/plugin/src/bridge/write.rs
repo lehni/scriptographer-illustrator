@@ -108,8 +108,9 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
         }
         _ => {}
     }
-    // Its name, visibility and the like, which no other change of it may write:
+    // Its name, visibility, effects and the like, which no other change of it may write:
     write_attributes(call, item, art)?;
+    write_effects(call, item, art, false)?;
     Ok(Some(art))
 }
 
@@ -212,6 +213,11 @@ fn update(
     }
     if flags & change::ATTRIBUTE != 0 {
         write_attributes(call, item, art)?;
+    }
+    if flags & change::ATTRIBUTE != 0 || style {
+        // Writing a path's paint has Illustrator draw its effects while the script still runs,
+        // which leaves them without their scripts: they draw again once it's over.
+        write_effects(call, item, art, style)?;
     }
     if (flags & change::INSERTION != 0 || reordered)
         && class != "Layer"
@@ -450,16 +456,7 @@ fn write_attributes(
         Value::String(name) => name,
         _ => String::new(),
     };
-    let effects = effects(call, item)?;
     with_bridge(call, |bridge| {
-        // Only when they changed, as setting them makes Illustrator draw them again, which runs
-        // the scripts' effects: once the script's run is over (`Bridge::pending_effects`).
-        if crate::effects::art_effects(&bridge.suites, art)
-            .map_err(|error| sdk_error(error, "reading effects"))?
-            != effects
-        {
-            bridge.pending_effects.push((art, effects));
-        }
         let art_suite = bridge.suites.art;
         let mut attributes = 0;
         if !visible {
@@ -480,6 +477,28 @@ fn write_attributes(
         )?;
         let name = UnicodeString::new(bridge.suites.unicode_string, &name);
         sdk_result(call!(art_suite.SetArtName(art, name.raw())), "naming art")
+    })?
+}
+
+/// Gives `art` the effects of `item`, when they differ or `again`: setting them makes Illustrator
+/// draw them again, which runs the scripts' effects, once the script's run is over
+/// (`Bridge::pending_effects`).
+fn write_effects(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    art: sdk::AIArtHandle,
+    again: bool,
+) -> Result<(), Error> {
+    let effects = effects(call, item)?;
+    with_bridge(call, |bridge| {
+        if (again && !effects.is_empty())
+            || crate::effects::art_effects(&bridge.suites, art)
+                .map_err(|error| sdk_error(error, "reading effects"))?
+                != effects
+        {
+            bridge.pending_effects.push((art, effects));
+        }
+        Ok(())
     })?
 }
 
