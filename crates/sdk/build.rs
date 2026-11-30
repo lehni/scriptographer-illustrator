@@ -47,7 +47,7 @@ fn generate(api: &Path, out: &Path) -> Result<(), String> {
         .allowlist_var("k(SP|AI|CallerAI|SelectorAI)\\w*")
         .allowlist_var("k\\w*MenuGroup")
         .allowlist_type("AIArtType")
-        .allowlist_type("AIArtUserAttr|AIArtBoundsOptions|AIEventModifersValue|AIStyleFilterPreferredInputArtType|AIStyleFilterFlags")
+        .allowlist_type("AIArtUserAttr|AIArtBoundsOptions|AIEventModifersValue|AIStyleFilterPreferredInputArtType|AIStyleFilterFlags|AIUIThemeSelector|AIUIComponentColor|ActionDialogStatus|AIToolOptions")
         .allowlist_var("kNoTool|kToolWants\\w*")
         .allowlist_var("CONSTANT_k\\w*")
         .parse_callbacks(Box::new(Constants))

@@ -300,7 +300,8 @@ define_class!(
 impl EguiView {
     pub fn new(mtm: MainThreadMarker, frame: NSRect, ui: Ui) -> Retained<Self> {
         let context = egui::Context::default();
-        context.set_visuals(egui::Visuals::dark());
+        // The panels' icons are SVGs:
+        egui_extras::install_image_loaders(&context);
         let layer = CAMetalLayer::new();
         // Frames show in the same Core Animation transaction as the view's new size, and until
         // the next frame a resized layer shows the last one unscaled.

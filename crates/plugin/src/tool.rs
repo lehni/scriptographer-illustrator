@@ -2,13 +2,18 @@
 //! handlers (`onMouseDown`, `onMouseDrag`, `onMouseUp`).
 
 use illustrator_sdk as sdk;
+use objc2::{AllocAnyThread, rc::Retained};
+use objc2_app_kit::{NSCursor, NSImage};
+use objc2_foundation::{NSData, NSPoint, NSSize};
 use scriptographer_runtime::Modifiers;
 
 use crate::suites::{Suites, call, check};
 use crate::unicode::UnicodeString;
 
-/// The icon's resource ID, which `Resources/txt/IDToFile.txt` names the file of.
+/// The icons' resource IDs, which `Resources/txt/IDToFile.txt` names the files of: for light and
+/// for dark UIs.
 const ICON: u32 = 16000;
+const DARK_ICON: u32 = 16001;
 
 /// Adds the tool, during startup.
 pub fn add(plugin: sdk::SPPluginRef, suites: &Suites) -> Result<sdk::AIToolHandle, sdk::ASErr> {
@@ -23,7 +28,7 @@ pub fn add(plugin: sdk::SPPluginRef, suites: &Suites) -> Result<sdk::AIToolHandl
             fImpl: title.raw().fImpl,
         },
         normalIconResID: ICON,
-        darkIconResID: ICON,
+        darkIconResID: DARK_ICON,
         sameGroupAs: sdk::kNoTool as sdk::AIToolType,
         sameToolsetAs: sdk::kNoTool as sdk::AIToolType,
         iconType: sdk::ai_IconType_kSVG,
@@ -33,10 +38,36 @@ pub fn add(plugin: sdk::SPPluginRef, suites: &Suites) -> Result<sdk::AIToolHandl
         plugin,
         c"Scriptographer Tool".as_ptr(),
         &data,
-        0,
+        // Its cursor is its own (`set_cursor()`):
+        sdk::AIToolOptions_kToolWantsToTrackCursorOption as _,
         &mut tool
     )))?;
     Ok(tool)
+}
+
+/// Shows the tool's cursor, the original Scriptographer's pencil, as Illustrator asks the tool
+/// for its cursor (`kSelectorAITrackToolCursor`).
+pub fn set_cursor() {
+    thread_local! {
+        static CURSOR: Option<Retained<NSCursor>> = cursor();
+    }
+    CURSOR.with(|cursor| {
+        if let Some(cursor) = cursor {
+            cursor.set();
+        }
+    });
+}
+
+/// The pencil, its hotspot the lead's tip.
+fn cursor() -> Option<Retained<NSCursor>> {
+    let data = NSData::with_bytes(include_bytes!("../../../resources/cursor.svg"));
+    let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+    image.setSize(NSSize::new(16.0, 16.0));
+    Some(NSCursor::initWithImage_hotSpot(
+        NSCursor::alloc(),
+        &image,
+        NSPoint::new(0.5, 14.5),
+    ))
 }
 
 /// Where a tool message's cursor is, in Paper.js's coordinates (y down).

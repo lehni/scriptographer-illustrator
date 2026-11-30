@@ -1,13 +1,27 @@
-//! `cargo xtask test-illustrator`: runs the tests in tests/illustrator in the running Illustrator,
-//! with the plug-in loaded, through AppleScript (`do javascript`), each in a new RGB document that
-//! it closes after.
+//! `cargo xtask test-illustrator`: runs the tests in tests/illustrator in Illustrator with the
+//! plug-in loaded, each in a new RGB document that it closes after, through the plug-in's control
+//! channel (`SCRIPTOGRAPHER_CONTROL`), and ExtendScript through AppleScript (`do javascript`).
+//! When Illustrator isn't running, it starts it hidden, with the channel, and leaves it running.
 //!
 //! A test is a file of blocks, each after a line naming its kind:
 //! `//@paper` runs PaperScript in the plug-in's console (any `Error:` line fails the test),
 //! `//@jsx` runs ExtendScript in Illustrator, and `//@expect` is the text the block before it
 //! must give, trimmed.
 
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpStream,
+    path::Path,
+    process::Command,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+
+/// The control channel's port.
+const PORT: u16 = 7980;
+const ILLUSTRATOR: &str = "/Applications/Adobe Illustrator 2026/Adobe Illustrator.app";
 
 pub fn run(root: &Path) -> Result<(), String> {
     let dir = root.join("tests/illustrator");
@@ -18,6 +32,7 @@ pub fn run(root: &Path) -> Result<(), String> {
         .filter(|path| path.extension().is_some_and(|ext| ext == "js"))
         .collect();
     files.sort();
+    let mut control = Control::connect()?;
     let mut failed = Vec::new();
     for file in &files {
         let name = file
@@ -26,9 +41,9 @@ pub fn run(root: &Path) -> Result<(), String> {
             .unwrap_or_default();
         let source = fs::read_to_string(file)
             .map_err(|error| format!("reading {}: {error}", file.display()))?;
-        jsx("app.documents.add(DocumentColorSpace.RGB); 'ok'")?;
-        let result = run_test(&source);
-        jsx("app.activeDocument.close(SaveOptions.DONOTSAVECHANGES); 'ok'")?;
+        control.call(json!({ "method": "newDocument" }))?;
+        let result = run_test(&mut control, &source);
+        control.call(json!({ "method": "closeDocument" }))?;
         match result {
             Ok(()) => println!("ok   {name}"),
             Err(error) => {
@@ -50,16 +65,15 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
 }
 
-fn run_test(source: &str) -> Result<(), String> {
+fn run_test(control: &mut Control, source: &str) -> Result<(), String> {
     let mut last = String::new();
     for (kind, block) in blocks(source) {
         match kind {
             "paper" => {
-                let call = format!(
-                    "app.sendScriptMessage(\"Scriptographer\", \"run\", {})",
-                    json_string(&block)
-                );
-                last = jsx(&call)?;
+                last = match control.call(json!({ "method": "run", "source": block }))? {
+                    Value::String(output) => output,
+                    other => other.to_string(),
+                };
                 if let Some(error) = last.lines().find(|line| line.starts_with("Error:")) {
                     return Err(error.to_owned());
                 }
@@ -78,6 +92,66 @@ fn run_test(source: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A connection to the plug-in's control channel.
+struct Control {
+    reader: BufReader<TcpStream>,
+    stream: TcpStream,
+}
+
+impl Control {
+    /// Connects to the channel, starting Illustrator hidden with it when it isn't running.
+    fn connect() -> Result<Self, String> {
+        let address = ("127.0.0.1", PORT);
+        if let Ok(stream) = TcpStream::connect(address) {
+            return Self::new(stream);
+        }
+        let running = Command::new("pgrep")
+            .args(["-f", "MacOS/Adobe Illustrator$"])
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if running {
+            return Err(format!(
+                "Illustrator runs without the control channel: quit it, and this starts it with SCRIPTOGRAPHER_CONTROL={PORT}"
+            ));
+        }
+        let env = format!("SCRIPTOGRAPHER_CONTROL={PORT}");
+        // Hidden (-j) and in the background (-g), so it doesn't take over the screen:
+        Command::new("open")
+            .args(["-g", "-j", "--env", &env, "-a", ILLUSTRATOR])
+            .status()
+            .map_err(|error| format!("open: {error}"))?;
+        for _ in 0..120 {
+            std::thread::sleep(Duration::from_secs(1));
+            if let Ok(stream) = TcpStream::connect(address) {
+                return Self::new(stream);
+            }
+        }
+        Err("Illustrator didn't open the control channel in two minutes".into())
+    }
+
+    fn new(stream: TcpStream) -> Result<Self, String> {
+        let reader = BufReader::new(stream.try_clone().map_err(|error| error.to_string())?);
+        Ok(Self { reader, stream })
+    }
+
+    /// Sends `request`, and returns its result.
+    fn call(&mut self, request: Value) -> Result<Value, String> {
+        writeln!(self.stream, "{request}").map_err(|error| format!("control: {error}"))?;
+        let mut line = String::new();
+        self.reader
+            .read_line(&mut line)
+            .map_err(|error| format!("control: {error}"))?;
+        let answer: Value =
+            serde_json::from_str(&line).map_err(|error| format!("control: {error}: {line:?}"))?;
+        match answer.get("error") {
+            Some(error) => Err(error
+                .as_str()
+                .map_or_else(|| error.to_string(), str::to_owned)),
+            None => Ok(answer.get("result").cloned().unwrap_or(Value::Null)),
+        }
+    }
 }
 
 /// The blocks of a test, each with its kind.

@@ -66,14 +66,21 @@ fn bundle(release: bool) -> Result<(), String> {
         &contents.join("Resources/pipl/plugin.pipl"),
         &pipl::encode(NAME, ENTRY_POINT),
     )?;
-    // The tool's icon, which the plug-in names by its resource ID (`tool::ICON`):
-    copy(
-        &root.join("resources/tool.svg"),
+    // The tool's icons, which the plug-in names by their resource IDs (`tool::ICON` and
+    // `tool::DARK_ICON`): the one for dark UIs drawn in white.
+    let icon =
+        fs::read_to_string(root.join("resources/tool.svg")).map_err(|error| error.to_string())?;
+    write(
         &contents.join("Resources/svg/ScriptographerTool_N@2x.svg"),
+        icon.as_bytes(),
+    )?;
+    write(
+        &contents.join("Resources/svg/ScriptographerTool_D@2x.svg"),
+        icon.replace("fill=\"#000\"", "fill=\"#fff\"").as_bytes(),
     )?;
     write(
         &contents.join("Resources/txt/IDToFile.txt"),
-        b"16000.svg\t\tScriptographerTool_N@2x.svg\n",
+        b"16000.svg\t\tScriptographerTool_N@2x.svg\n16001.svg\t\tScriptographerTool_D@2x.svg\n",
     )?;
     run(Command::new("codesign")
         .args(["--force", "--sign", "-"])

@@ -27,3 +27,6 @@
 #include "AIDictionary.h"
 #include "AIScriptMessage.h"
 #include "AIPreference.h"
+#include "AITimer.h"
+#include "AIDocumentList.h"
+#include "AIActionManager.h"

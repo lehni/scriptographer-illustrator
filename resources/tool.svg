@@ -1,5 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="44" height="36" viewBox="0 0 44 36">
-  <!-- Scriptographer's tool: a curve drawn from a point, in fills only, as toolbar icons are. Our own drawing (2026-11-30). -->
-  <path d="M10 27 C 10 14 21 21 21 15 S 29 6 34 8 L 34 10 C 30 9 23 10 23 16 S 12 17 12 27 Z" fill="#000" fill-opacity="0.65"/>
-  <circle cx="11" cy="27" r="3" fill="#000" fill-opacity="0.65"/>
+  <!-- The Scriptographer tool: VectorCraft's pencil (assets/icons/dc-scriptographer-tool.svg), its strokes outlined, as toolbar icons are fills only. -->
+  <g transform="translate(22 18) scale(1.5) translate(-12 -12)">
+    <g transform="rotate(-45 12 12)">
+      <path fill-rule="evenodd" fill="#000" fill-opacity="0.65" d="M0.75 12 L5.75 8.25 H18.5 A3.75 3.75 0 0 1 18.5 15.75 H5.75 Z M3.25 12 L5.25 10.5 V13.5 Z M6.75 9.75 H14.75 V14.25 H6.75 Z M16.25 9.75 H16.75 V14.25 H16.25 Z M18.25 9.75 H18.5 A2.25 2.25 0 0 1 18.5 14.25 H18.25 Z M2 12 L3.8 10.65 V13.35 Z"/>
+    </g>
+  </g>
 </svg>

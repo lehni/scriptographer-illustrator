@@ -4,14 +4,17 @@
 
 mod bridge;
 mod console;
+mod control;
 mod effects;
 mod egui_view;
 mod log;
 mod panel;
 mod scripts;
 mod suites;
+mod theme;
 mod tool;
 mod unicode;
+mod widgets;
 
 use std::{
     cell::RefCell,
@@ -25,23 +28,20 @@ use panel::Panel;
 use scriptographer_runtime::MouseEvent;
 use suites::{Suites, call, check};
 
-/// The tabs of Scriptographer's panel.
-#[derive(Clone, Copy, PartialEq)]
-enum Tab {
-    Scripts,
-    Console,
-}
-
 /// The plug-in between Startup and Shutdown. Illustrator calls the plug-in on its main thread only.
 struct Plugin {
     suites: Suites,
     /// Keeps the plug-in loaded, so its state lives between messages.
     access: sdk::SPAccessRef,
     plugin: sdk::SPPluginRef,
-    menu_item: sdk::AIMenuItemHandle,
-    /// Made once Illustrator has started, destroyed when it shuts down.
-    panel: Option<Panel>,
-    /// The panel's console, which Scriptographer's tool runs the script of too.
+    /// The Window menu's items for the scripts' and the console's panels.
+    menu_items: [sdk::AIMenuItemHandle; 2],
+    /// The scripts' and the console's panels, made once Illustrator has started, destroyed when
+    /// it shuts down.
+    panels: Vec<Panel>,
+    /// The control channel, when Illustrator started with one.
+    control: Option<control::Control>,
+    /// The console, which runs the scripts, Scriptographer's tool and the effects.
     console: Option<Rc<RefCell<Console>>>,
 }
 
@@ -108,9 +108,11 @@ fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sd
         // SAFETY: the notifier's type is one of the SDK's NUL-terminated names.
         let kind = unsafe { CStr::from_ptr(message.type_) };
         if kind == sdk::kAIApplicationStartedNotifier {
-            return create_panel();
+            return create_panels();
         } else if kind == sdk::kAIApplicationShutdownNotifier {
-            destroy_panel();
+            destroy_panels();
+        } else if kind == sdk::kAIUIBrightnessChangedNotifier {
+            repaint();
         }
     } else if caller == sdk::kCallerAIMenu && selector == sdk::kSelectorAIGoMenuItem {
         // SAFETY: menu messages come with a menu message.
@@ -118,11 +120,14 @@ fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sd
         PLUGIN.with_borrow(|plugin| {
             if let Some(Plugin {
                 suites,
-                menu_item,
-                panel: Some(panel),
+                menu_items,
+                panels,
                 ..
             }) = plugin
-                && message.menuItem == *menu_item
+                && let Some(panel) = menu_items
+                    .iter()
+                    .position(|item| *item == message.menuItem)
+                    .and_then(|at| panels.get(at))
             {
                 panel.toggle(suites);
             }
@@ -147,7 +152,12 @@ fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sd
         };
         if let Some(event) = event {
             tool_event(event);
+        } else if selector == sdk::kSelectorAITrackToolCursor {
+            tool::set_cursor();
         }
+    }
+    if caller == sdk::kCallerAITimer && selector == sdk::kSelectorAIGoTimer {
+        poll_control();
     }
     // Unload and Reload (kSPAccessCaller) need nothing: the plug-in stays loaded (`Plugin::access`).
     Ok(())
@@ -169,7 +179,10 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
         return Err(error);
     }
     let plugin = data.self_;
-    let menu_item = panel::add_menu_item(plugin, &suites)?;
+    let menu_items = [
+        panel::add_menu_item(plugin, &suites, "Scriptographer")?,
+        panel::add_menu_item(plugin, &suites, "Scriptographer Console")?,
+    ];
     tool::add(plugin, &suites)?;
     let notifier = suites.notifier;
     for (name, kind) in [
@@ -181,6 +194,7 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             c"Scriptographer Shutdown",
             sdk::kAIApplicationShutdownNotifier,
         ),
+        (c"Scriptographer Theme", sdk::kAIUIBrightnessChangedNotifier),
     ] {
         let mut handle = std::ptr::null_mut();
         check(call!(notifier.AddNotifier(
@@ -190,6 +204,10 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             &mut handle
         )))?;
     }
+    let control = control::Control::start(plugin, &suites).unwrap_or_else(|error| {
+        log::line(&format!("Startup: the control channel failed: {error}"));
+        None
+    });
     log::line(&format!(
         "Startup: Scriptographer {}",
         env!("CARGO_PKG_VERSION")
@@ -199,20 +217,21 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             suites,
             access,
             plugin,
-            menu_item,
-            panel: None,
+            menu_items,
+            panels: Vec::new(),
+            control,
             console: None,
         })
     });
     Ok(())
 }
 
-fn create_panel() -> Result<(), sdk::ASErr> {
+fn create_panels() -> Result<(), sdk::ASErr> {
     PLUGIN.with_borrow_mut(|state| {
         let Some(Plugin {
             suites,
             plugin,
-            panel,
+            panels,
             console,
             ..
         }) = state
@@ -226,40 +245,88 @@ fn create_panel() -> Result<(), sdk::ASErr> {
             .map(Rc::clone)
             .map_err(|error| error.to_string());
         let mut scripts = scripts::Scripts::new(suites);
-        let mut tab = Tab::Scripts;
-        let ui: egui_view::Ui = Box::new(move |ui| match &shown {
+        let scripts_ui = panel_ui(suites, &shown, move |ui, console| {
+            let lines = console.line_count();
+            scripts.ui(ui, console, || toggle_panel(1));
+            // What a script printed, or how it failed, shows in the console:
+            if console.line_count() > lines {
+                show_panel(1);
+            }
+        });
+        let console_ui = panel_ui(suites, &shown, |ui, console| console.ui(ui));
+        panels.push(Panel::create(
+            plugin,
+            &suites,
+            "com.scriptographer.panel",
+            "Scriptographer",
+            scripts_ui,
+        )?);
+        panels.push(Panel::create(
+            plugin,
+            &suites,
+            "com.scriptographer.console",
+            "Scriptographer Console",
+            console_ui,
+        )?);
+        *console = made.ok();
+        log::line("Panels created");
+        Ok(())
+    })
+}
+
+/// A panel's UI, which draws in Illustrator's theme with `draw`, given the console once the
+/// runtime started.
+fn panel_ui(
+    suites: Suites,
+    shown: &Result<Rc<RefCell<Console>>, String>,
+    mut draw: impl FnMut(&mut egui::Ui, &mut Console) + 'static,
+) -> egui_view::Ui {
+    let shown = shown.clone();
+    Box::new(move |ui| {
+        theme::Tokens::read(&suites).apply(ui.ctx());
+        match &shown {
             Ok(console) => {
-                // What the scripts run reads and changes the document.
-                let _context = suites::AppContext::push(&suites, plugin);
-                let Ok(mut console) = console.try_borrow_mut() else {
-                    return;
-                };
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut tab, Tab::Scripts, "Scripts");
-                    ui.selectable_value(&mut tab, Tab::Console, "Console");
-                });
-                ui.separator();
-                match tab {
-                    Tab::Scripts => {
-                        let lines = console.line_count();
-                        scripts.ui(ui, &mut console);
-                        // What a script printed, or how it failed, shows:
-                        if console.line_count() > lines + 1 {
-                            tab = Tab::Console;
-                        }
-                    }
-                    Tab::Console => console.ui(ui),
+                if let Ok(mut console) = console.try_borrow_mut() {
+                    draw(ui, &mut console);
                 }
             }
             Err(error) => {
                 ui.label(format!("The runtime failed to start: {error}"));
             }
-        });
-        *panel = Some(Panel::create(plugin, &suites, ui)?);
-        *console = made.ok();
-        log::line("Panel created");
-        Ok(())
+        }
     })
+}
+
+/// Shows or hides panel `at` (0: the scripts, 1: the console), from a panel's events.
+fn toggle_panel(at: usize) {
+    PLUGIN.with_borrow(|state| {
+        if let Some(Plugin { suites, panels, .. }) = state
+            && let Some(panel) = panels.get(at)
+        {
+            panel.toggle(suites);
+        }
+    });
+}
+
+/// Shows panel `at`, and draws it again.
+fn show_panel(at: usize) {
+    PLUGIN.with_borrow(|state| {
+        if let Some(Plugin { suites, panels, .. }) = state
+            && let Some(panel) = panels.get(at)
+        {
+            panel.show(suites);
+            panel.repaint();
+        }
+    });
+}
+
+/// Draws the panels again, as what they show changed outside their own events.
+fn repaint() {
+    PLUGIN.with_borrow(|state| {
+        for panel in state.iter().flat_map(|plugin| &plugin.panels) {
+            panel.repaint();
+        }
+    });
 }
 
 /// Scripts' messages to the plug-in (ExtendScript's `app.sendScriptMessage("Scriptographer",
@@ -281,14 +348,7 @@ fn script_message(selector: &CStr, message: &mut sdk::AIScriptMessage) -> Result
         Err(_) => "Error: the console is busy".to_owned(),
     };
     unicode::assign(suites.unicode_string, &mut message.outParam, &output);
-    PLUGIN.with_borrow(|state| {
-        if let Some(Plugin {
-            panel: Some(panel), ..
-        }) = state
-        {
-            panel.repaint();
-        }
-    });
+    repaint();
     Ok(())
 }
 
@@ -316,15 +376,29 @@ fn live_effect(selector: &CStr, message: *mut c_void) -> Result<(), sdk::ASErr> 
         effects::go(&mut console, &suites, message)?;
     }
     drop(console);
-    PLUGIN.with_borrow(|state| {
-        if let Some(Plugin {
-            panel: Some(panel), ..
-        }) = state
-        {
-            panel.repaint();
+    repaint();
+    Ok(())
+}
+
+/// Answers the control channel's requests.
+fn poll_control() {
+    // Taken out while it runs, as what it runs may send the plug-in messages:
+    let Some((suites, Some(mut control), Some(console))) = PLUGIN.with_borrow_mut(|state| {
+        state
+            .as_mut()
+            .map(|plugin| (plugin.suites, plugin.control.take(), plugin.console.clone()))
+    }) else {
+        return;
+    };
+    if let Ok(mut console) = console.try_borrow_mut() {
+        control.poll(&suites, &mut console);
+    }
+    PLUGIN.with_borrow_mut(|state| {
+        if let Some(plugin) = state {
+            plugin.control = Some(control);
         }
     });
-    Ok(())
+    repaint();
 }
 
 /// Sends a tool message to the console's script, then shows what it printed.
@@ -336,22 +410,15 @@ fn tool_event(event: ToolEvent) {
     {
         console.tool_event(event);
     }
-    PLUGIN.with_borrow(|state| {
-        if let Some(Plugin {
-            panel: Some(panel), ..
-        }) = state
-        {
-            panel.repaint();
-        }
-    });
+    repaint();
 }
 
-fn destroy_panel() {
+fn destroy_panels() {
     PLUGIN.with_borrow_mut(|state| {
-        if let Some(Plugin { suites, panel, .. }) = state
-            && let Some(panel) = panel.take()
-        {
-            panel.destroy(suites);
+        if let Some(Plugin { suites, panels, .. }) = state {
+            for panel in panels.drain(..) {
+                panel.destroy(suites);
+            }
         }
     });
 }
@@ -360,14 +427,14 @@ fn shutdown() {
     if let Some(Plugin {
         suites,
         access,
-        panel,
+        panels,
         console,
         ..
     }) = PLUGIN.take()
     {
         // The bridge in the console's runtime releases its UIDs with the suites:
         drop(console);
-        if let Some(panel) = panel {
+        for panel in panels {
             panel.destroy(&suites);
         }
         let access_suite = suites.access;

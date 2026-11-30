@@ -1,5 +1,5 @@
-//! Scriptographer's panel: an Illustrator panel whose view holds an `EguiView`, shown and hidden
-//! from an item in the Window menu.
+//! Scriptographer's panels: Illustrator panels whose views hold an `EguiView`, each shown and
+//! hidden from an item in the Window menu.
 
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::NSView;
@@ -12,8 +12,6 @@ use crate::{
     unicode::UnicodeString,
 };
 
-const TITLE: &str = "Scriptographer";
-
 pub struct Panel {
     panel: sdk::AIPanelRef,
     /// Held so the view lives as long as the panel.
@@ -24,9 +22,12 @@ pub struct Panel {
 pub fn add_menu_item(
     plugin: sdk::SPPluginRef,
     suites: &Suites,
+    title: &str,
 ) -> Result<sdk::AIMenuItemHandle, sdk::ASErr> {
     let menu = suites.menu;
-    let text = UnicodeString::new(suites.unicode_string, TITLE);
+    let text = UnicodeString::new(suites.unicode_string, title);
+    let name =
+        std::ffi::CString::new(format!("{title} Panel")).map_err(|_| sdk::kSPBadParameterError)?;
     let mut data = sdk::AIPlatformAddMenuItemDataUS {
         groupName: sdk::kOtherPalettesMenuGroup.as_ptr(),
         // The text stays alive until the item is added, and Illustrator copies it.
@@ -37,7 +38,7 @@ pub fn add_menu_item(
     let mut item = std::ptr::null_mut();
     check(call!(menu.AddMenuItem(
         plugin,
-        c"Scriptographer Panel".as_ptr(),
+        name.as_ptr(),
         &mut data,
         0,
         &mut item
@@ -46,10 +47,17 @@ pub fn add_menu_item(
 }
 
 impl Panel {
-    pub fn create(plugin: sdk::SPPluginRef, suites: &Suites, ui: Ui) -> Result<Self, sdk::ASErr> {
+    /// Makes the panel `id` called `title`, which `ui` draws.
+    pub fn create(
+        plugin: sdk::SPPluginRef,
+        suites: &Suites,
+        id: &str,
+        title: &str,
+        ui: Ui,
+    ) -> Result<Self, sdk::ASErr> {
         let panel_suite = suites.panel;
-        let id = UnicodeString::new(suites.unicode_string, "com.scriptographer.panel");
-        let title = UnicodeString::new(suites.unicode_string, TITLE);
+        let id = UnicodeString::new(suites.unicode_string, id);
+        let title = UnicodeString::new(suites.unicode_string, title);
         let minimum = sdk::AISize {
             width: 200.0,
             height: 120.0,
@@ -88,6 +96,11 @@ impl Panel {
     /// Draws the panel again, as what it shows changed outside its own events.
     pub fn repaint(&self) {
         self.view.request_repaint(0.0);
+    }
+
+    pub fn show(&self, suites: &Suites) {
+        let panel_suite = suites.panel;
+        call!(panel_suite.Show(self.panel, 1));
     }
 
     pub fn toggle(&self, suites: &Suites) {

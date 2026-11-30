@@ -1,0 +1,105 @@
+//! The panels' widgets, as VectorCraft draws them: icons, icon buttons and the bottom bar.
+
+use std::sync::OnceLock;
+
+use craft_ui::icons::{SvgIconSet, SvgStyle};
+use egui::{Color32, CornerRadius, Rect, Response, Sense, Ui, Vec2, vec2};
+
+use crate::theme::Tokens;
+
+/// The bottom bars' buttons, 3 points under the line above them and 4 above the panel's edge.
+pub const BUTTON: f32 = 24.0;
+const ABOVE: f32 = 3.5;
+const BELOW: f32 = 1.0;
+/// The room the bar leaves on the right for the panel's resize grip.
+const GRIP: f32 = 14.0;
+/// The space between the bottom bar's groups of buttons.
+pub const GAP: f32 = 8.0;
+
+macro_rules! icons {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_bytes!(concat!("../../../resources/icons/", $name, ".svg")))),*]
+    };
+}
+
+static ICONS: &[(&str, &[u8])] = icons![
+    "play",
+    "file-pen",
+    "folder-open",
+    "terminal",
+    "refresh-cw",
+    "chevron-down",
+    "chevron-right",
+    "file-code",
+    "dc-scriptographer-tool",
+    "dc-scriptographer-tool-active",
+];
+
+fn icons() -> &'static SvgIconSet {
+    static ICON_SET: OnceLock<SvgIconSet> = OnceLock::new();
+    ICON_SET.get_or_init(|| {
+        SvgIconSet::new(
+            ICONS,
+            SvgStyle {
+                current_color: "white",
+                stroke_width: Some("1.6"),
+            },
+            "bytes://icon/",
+            "file-code",
+        )
+    })
+}
+
+/// Paints icon `name` into `rect`, tinted with `tint`.
+pub fn paint_icon(ui: &Ui, name: &str, rect: Rect, tint: Color32) {
+    egui::Image::new(icons().source(name))
+        .tint(tint)
+        .fit_to_exact_size(rect.size())
+        .paint_at(ui, rect);
+}
+
+/// A square button of `size` with icon `icon`, called `tip`, which it shows on hover; greyed and
+/// unclickable unless `enabled`.
+pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str, enabled: bool, size: f32) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), sense);
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(5), t.hover);
+    }
+    let pad = (size * 0.2).round();
+    paint_icon(
+        ui,
+        icon,
+        rect.shrink(pad),
+        if enabled { t.icon } else { t.text_disabled },
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
+    resp.on_hover_text(tip)
+}
+
+/// A panel's bottom bar: a line on top, and under it the buttons `add` adds, the bar no higher
+/// than they are, clear of Illustrator's resize grip in the panel's corner.
+pub fn bottom_bar(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let t = Tokens::get(ui.ctx());
+    let (bar, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), ABOVE + BUTTON + BELOW),
+        Sense::hover(),
+    );
+    ui.painter().line_segment(
+        [bar.left_top(), bar.right_top()],
+        egui::Stroke::new(1.0, t.divider),
+    );
+    let buttons = Rect::from_min_size(bar.min + vec2(0.0, ABOVE), vec2(bar.width() - GRIP, BUTTON));
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(buttons)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    add(&mut row);
+}

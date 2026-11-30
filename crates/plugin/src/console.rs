@@ -9,23 +9,26 @@ use scriptographer_runtime::{
 };
 use serde_json::Value as Json;
 
+use egui::{CursorIcon, Sense, vec2};
+
 use crate::bridge;
 use crate::suites::Suites;
+use crate::theme::Tokens;
+use crate::widgets;
 
 type Handle = <V8 as Engine>::Handle;
 
-/// What the console starts with.
-const EXAMPLE: &str = "new Path.Circle({ center: [100, 100], radius: 50, fillColor: 'red' });";
-
 pub struct Console {
+    suites: Suites,
+    plugin: sdk::SPPluginRef,
     runtime: Runtime<V8>,
     scope: Scope<Handle>,
     input: String,
+    /// The field's height in lines, which the divider under it sets.
+    input_lines: usize,
     lines: Vec<Line>,
     /// When the console started, for the time of tool events.
     start: Instant,
-    /// The height of the input in the last frame, which the output leaves room for.
-    input_height: f32,
 }
 
 /// What Scriptographer's tool sends the script that defines its handlers.
@@ -36,7 +39,6 @@ pub enum ToolEvent {
 }
 
 enum Line {
-    Input(String),
     Output(String),
     Error(String),
 }
@@ -47,20 +49,15 @@ impl Console {
         let scope = runtime.create_scope(1000.0, 1000.0)?;
         bridge::install(&mut runtime, suites, plugin)?;
         Ok(Self {
+            suites,
+            plugin,
             runtime,
             scope,
-            input: EXAMPLE.to_owned(),
+            input: String::new(),
+            input_lines: 2,
             lines: Vec::new(),
             start: Instant::now(),
-            input_height: 60.0,
         })
-    }
-
-    /// Runs the input on the document as it is now, and writes what it changed back.
-    fn run(&mut self) {
-        // The input stays, to run again or change.
-        let source = self.input.clone();
-        self.run_source(&source);
     }
 
     /// Runs the script `file`, as `script.file`, its `localStorage` kept in Scriptographer's
@@ -87,8 +84,8 @@ impl Console {
             self.lines.push(Line::Error(error.to_string()));
             return;
         }
-        self.lines
-            .push(Line::Input(format!("// {}", file.display())));
+        // Runs read and change the document, which needs Illustrator's context outside its messages:
+        let _context = crate::suites::AppContext::push(&self.suites, self.plugin);
         let result = bridge::refresh(&mut self.runtime, &self.scope)
             .and_then(|()| self.runtime.execute(&self.scope, &source));
         self.finish(result);
@@ -100,14 +97,15 @@ impl Console {
     /// Runs `source` as the console runs its input: what it printed and how it failed, as shown.
     pub fn run_source(&mut self, source: &str) -> Vec<String> {
         let start = self.lines.len();
-        self.lines.push(Line::Input(source.to_owned()));
+        // Runs read and change the document, which needs Illustrator's context outside its messages:
+        let _context = crate::suites::AppContext::push(&self.suites, self.plugin);
         let result = bridge::refresh(&mut self.runtime, &self.scope)
             .and_then(|()| self.runtime.execute(&self.scope, source));
         self.finish(result);
-        self.lines[start + 1..]
+        self.lines[start..]
             .iter()
             .map(|line| match line {
-                Line::Input(text) | Line::Output(text) => text.clone(),
+                Line::Output(text) => text.clone(),
                 Line::Error(text) => format!("Error: {text}"),
             })
             .collect()
@@ -200,52 +198,161 @@ impl Console {
         }
     }
 
-    /// The console's panel: the output, and below it the input, which Cmd+Enter or Run runs. Run
-    /// stays at the bottom, the input scrolls once it takes 40% of the panel, and the output
-    /// takes the rest.
+    /// The console's panel, as the original Scriptographer's console was: a multi-line field on
+    /// top where Return runs the line it ends, and under it everything scripts printed, errors in
+    /// the error colour. The divider between them sets the field's height.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        let run_key =
-            ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
-        let spacing = ui.spacing().item_spacing.y;
-        let total = ui.available_height();
-        let input_height = self.input_height.min(total * 0.4);
-        // The separator and the button below the output, with the spacing between them:
-        let below = input_height + ui.spacing().interact_size.y + 6.0 + spacing * 3.0;
-        let output_height = (total - below).max(0.0);
-        egui::ScrollArea::vertical()
-            .id_salt("output")
-            .stick_to_bottom(true)
-            .auto_shrink(false)
-            .max_height(output_height)
+        let t = Tokens::get(ui.ctx());
+        // Return goes to a new line as usual, and runs the line it ends. The text stays, to run
+        // lines again.
+        let entered = ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none());
+        let line_height = ui.text_style_height(&egui::TextStyle::Monospace);
+        // Longer text than the field shows scrolls in it:
+        let field = egui::ScrollArea::vertical()
+            .id_salt("input-scroll")
+            .max_height(self.input_lines as f32 * line_height + 2.0 * ui.spacing().button_padding.y)
             .show(ui, |ui| {
-                for line in &self.lines {
-                    let text = match line {
-                        Line::Input(text) => egui::RichText::new(text).monospace().weak(),
-                        Line::Output(text) => egui::RichText::new(text).monospace(),
-                        Line::Error(text) => egui::RichText::new(text)
-                            .monospace()
-                            .color(ui.visuals().error_fg_color),
-                    };
-                    ui.label(text);
-                }
+                egui::TextEdit::multiline(&mut self.input)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_rows(self.input_lines)
+                    .desired_width(f32::INFINITY)
+                    .show(ui)
+            })
+            .inner;
+        if entered
+            && field.response.has_focus()
+            && let Some(cursor) = field.cursor_range.map(|c| c.primary.index.0)
+        {
+            let line = ended_line(&self.input, cursor);
+            if !line.is_empty() {
+                self.run_source(&line);
+            }
+        }
+        // The log keeps at least a few lines:
+        let most = ((ui.available_height() - 4.0 * line_height) / line_height).max(1.0) as usize;
+        resize_handle(ui, &mut self.input_lines, line_height, most);
+        // Laid out from the bottom: the bar stays at the bottom, the log takes the height above it.
+        let mut clear = false;
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            widgets::bottom_bar(ui, |ui| {
+                // Scriptographer's console cleared with its refresh arrows.
+                clear =
+                    widgets::icon_button(ui, "refresh-cw", "Clear Console", true, widgets::BUTTON)
+                        .clicked();
             });
-        ui.separator();
-        let input = egui::ScrollArea::vertical()
-            .id_salt("input")
-            .max_height(total * 0.4)
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.input)
-                        .code_editor()
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                );
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("log")
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        // One read-only text, so lines can be selected together and copied.
+                        let mut text = String::new();
+                        let mut errors = Vec::new();
+                        for line in &self.lines {
+                            let start = text.len();
+                            let (Line::Output(output) | Line::Error(output)) = line;
+                            text.push_str(output);
+                            text.push('\n');
+                            if let Line::Error(_) = line {
+                                errors.push(start..text.len());
+                            }
+                        }
+                        let font = egui::TextStyle::Monospace.resolve(ui.style());
+                        let mut layouter = |ui: &egui::Ui,
+                                            text: &dyn egui::TextBuffer,
+                                            width: f32| {
+                            let text = text.as_str();
+                            let mut job = egui::text::LayoutJob::default();
+                            job.wrap.max_width = width;
+                            let mut at = 0;
+                            for range in errors
+                                .iter()
+                                .cloned()
+                                .chain(std::iter::once(text.len()..text.len()))
+                            {
+                                let format = |color| egui::TextFormat::simple(font.clone(), color);
+                                job.append(
+                                    text.get(at..range.start).unwrap_or_default(),
+                                    0.0,
+                                    format(t.text),
+                                );
+                                job.append(
+                                    text.get(range.clone()).unwrap_or_default(),
+                                    0.0,
+                                    format(t.error),
+                                );
+                                at = range.end;
+                            }
+                            ui.fonts_mut(|f| f.layout_job(job))
+                        };
+                        ui.add(
+                            egui::TextEdit::multiline(&mut text.as_str())
+                                .desired_width(f32::INFINITY)
+                                .frame(egui::Frame::NONE)
+                                .layouter(&mut layouter),
+                        );
+                    });
             });
-        // The input's height for the next frame's layout:
-        self.input_height = input.inner_rect.height();
-        let run_button = ui.button("Run (Cmd+Enter)").clicked();
-        if (run_key || run_button) && !self.input.trim().is_empty() {
-            self.run();
+        });
+        if clear {
+            self.lines.clear();
         }
     }
+}
+
+/// The divider under the field, which sets its height in `lines`, from one to `most`: dragged, or
+/// a line at a time with ↑ and ↓ once Tab gave it the keyboard focus, which draws it thicker.
+fn resize_handle(ui: &mut egui::Ui, lines: &mut usize, line_height: f32, most: usize) {
+    let t = Tokens::get(ui.ctx());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 13.0), Sense::click_and_drag());
+    let response = response.on_hover_cursor(CursorIcon::ResizeVertical);
+    // The lines the field had as the drag started, and as many more as the pointer moved down:
+    if response.drag_started()
+        && let Some(pointer) = ui.input(|i| i.pointer.press_origin())
+    {
+        ui.data_mut(|d| d.insert_temp(response.id, (*lines, pointer.y)));
+    }
+    if response.dragged()
+        && let (Some(pointer), Some((start, y))) = (
+            response.interact_pointer_pos(),
+            ui.data(|d| d.get_temp::<(usize, f32)>(response.id)),
+        )
+    {
+        *lines = start.saturating_add_signed(((pointer.y - y) / line_height).round() as isize);
+    }
+    if response.has_focus() {
+        ui.input(|i| {
+            if i.key_pressed(egui::Key::ArrowUp) {
+                *lines = lines.saturating_sub(1);
+            }
+            if i.key_pressed(egui::Key::ArrowDown) {
+                *lines += 1;
+            }
+        });
+    }
+    *lines = (*lines).clamp(1, most.max(1));
+    let active = response.hovered() || response.dragged() || response.has_focus();
+    let line = rect.shrink2(vec2(0.0, if response.has_focus() { 5.5 } else { 6.0 }));
+    ui.painter()
+        .rect_filled(line, 0.0, if active { t.accent } else { t.divider });
+    let value = *lines as f64;
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Console Input Height")
+    });
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_numeric_value(value));
+}
+
+/// The line that a newline before the cursor at `cursor` (a character index) ended, trimmed.
+fn ended_line(text: &str, cursor: usize) -> String {
+    let before: String = text.chars().take(cursor).collect();
+    let before = before.strip_suffix('\n').unwrap_or(&before);
+    before
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
 }
