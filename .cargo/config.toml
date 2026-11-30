@@ -1,0 +1,9 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+[env]
+CARGO_INCREMENTAL = "0"
+# The local Illustrator SDK the bindings are generated from. Its licence allows it for internal
+# development only, so it never enters this repository: by default it sits next to it, in
+# ../adobe, and ILLUSTRATOR_SDK set in the environment points elsewhere.
+ILLUSTRATOR_SDK = { value = "../adobe/Adobe Illustrator 2026 SDK", relative = true }

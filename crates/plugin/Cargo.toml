@@ -1,0 +1,18 @@
+[package]
+name = "scriptographer-illustrator"
+description = "Scriptographer for Illustrator: the plug-in"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A Mach-O bundle, as Illustrator loads plug-ins: a binary without `main`, linked with `-bundle`
+# (build.rs), as a library can't be.
+[[bin]]
+name = "Scriptographer"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+illustrator-sdk = { path = "../sdk" }

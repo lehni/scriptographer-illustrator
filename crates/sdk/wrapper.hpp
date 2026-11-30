@@ -1,0 +1,12 @@
+// The SDK headers the bindings cover; build.rs generates them from the local SDK.
+#include "SPBasic.h"
+#include "SPInterf.h"
+#include "SPAccess.h"
+#include "SPPlugs.h"
+#include "AITypes.h"
+#include "AIUnicodeString.h"
+#include "AIPanel.h"
+#include "AIUser.h"
+#include "AINotifier.h"
+#include "AIRuntime.h"
+#include "AIUITheme.h"
