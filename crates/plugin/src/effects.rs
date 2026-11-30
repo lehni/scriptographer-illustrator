@@ -415,11 +415,27 @@ impl Drop for Parser<'_> {
 }
 
 /// The art an effect's script gets: Illustrator gives an effect the art its own paint made, in a
-/// group even for a single path, where scripts get the item itself.
+/// group with a copy of the path for each fill and stroke, even for a single one, where scripts
+/// get the item itself.
 fn unwrapped(mut art: Json) -> Json {
+    let geometry = |art: &Json| {
+        let props = &art[1];
+        [
+            art[0].clone(),
+            props["segments"].clone(),
+            props["closed"].clone(),
+            props["children"].clone(),
+        ]
+    };
     loop {
-        let only = match art.get(1).and_then(|props| props["children"].as_array()) {
-            Some(children) if art[0] == "Group" && children.len() == 1 => children[0].clone(),
+        let children = art.get(1).and_then(|props| props["children"].as_array());
+        let only = match children.map(Vec::as_slice) {
+            Some([first, rest @ ..])
+                if art[0] == "Group"
+                    && rest.iter().all(|child| geometry(child) == geometry(first)) =>
+            {
+                first.clone()
+            }
             _ => return art,
         };
         art = only;
