@@ -27,6 +27,7 @@ pub fn check(error: sdk::ASErr) -> Result<(), sdk::ASErr> {
     if error == 0 { Ok(()) } else { Err(error) }
 }
 
+#[derive(Clone, Copy)]
 pub struct Suites {
     pub basic: &'static sdk::SPBasicSuite,
     pub access: &'static sdk::SPAccessSuite,
@@ -34,10 +35,15 @@ pub struct Suites {
     pub unicode_string: &'static sdk::AIUnicodeStringSuite,
     pub menu: &'static sdk::AIMenuSuite,
     pub panel: &'static sdk::AIPanelSuite,
+    pub art: &'static sdk::AIArtSuite,
+    pub path: &'static sdk::AIPathSuite,
+    pub path_style: &'static sdk::AIPathStyleSuite,
+    pub document: &'static sdk::AIDocumentSuite,
+    pub app_context: &'static sdk::AIAppContextSuite,
 }
 
 /// The name and version of each suite, as `Suites` holds them, to acquire and release them.
-const SUITES: [(&CStr, u32); 5] = [
+const SUITES: [(&CStr, u32); 10] = [
     (sdk::kSPAccessSuite, sdk::kSPAccessSuiteVersion),
     (sdk::kAINotifierSuite, sdk::kAINotifierSuiteVersion),
     (
@@ -46,6 +52,11 @@ const SUITES: [(&CStr, u32); 5] = [
     ),
     (sdk::kAIMenuSuite, sdk::kAIMenuSuiteVersion),
     (sdk::kAIPanelSuite, sdk::kAIPanelSuiteVersion),
+    (sdk::kAIArtSuite, sdk::kAIArtSuiteVersion),
+    (sdk::kAIPathSuite, sdk::kAIPathSuiteVersion),
+    (sdk::kAIPathStyleSuite, sdk::kAIPathStyleSuiteVersion),
+    (sdk::kAIDocumentSuite, sdk::kAIDocumentSuiteVersion),
+    (sdk::kAIAppContextSuite, sdk::kAIAppContextSuiteVersion),
 ];
 
 impl Suites {
@@ -73,6 +84,11 @@ impl Suites {
                 unicode_string: &*pointers[2].cast(),
                 menu: &*pointers[3].cast(),
                 panel: &*pointers[4].cast(),
+                art: &*pointers[5].cast(),
+                path: &*pointers[6].cast(),
+                path_style: &*pointers[7].cast(),
+                document: &*pointers[8].cast(),
+                app_context: &*pointers[9].cast(),
             })
         }
     }
@@ -95,5 +111,28 @@ pub fn error_name(error: sdk::ASErr) -> String {
         format!("'{}'", String::from_utf8_lossy(&bytes))
     } else {
         error.to_string()
+    }
+}
+
+/// Illustrator's application context, which calls into the SDK from outside its messages (from
+/// a panel's events) need while they run: pushed when made, popped when dropped.
+pub struct AppContext {
+    suite: &'static sdk::AIAppContextSuite,
+    context: sdk::AIAppContextHandle,
+}
+
+impl AppContext {
+    pub fn push(suites: &Suites, plugin: sdk::SPPluginRef) -> Self {
+        let suite = suites.app_context;
+        let mut context = std::ptr::null_mut();
+        call!(suite.PushAppContext(plugin, &mut context));
+        Self { suite, context }
+    }
+}
+
+impl Drop for AppContext {
+    fn drop(&mut self) {
+        let suite = self.suite;
+        call!(suite.PopAppContext(self.context));
     }
 }

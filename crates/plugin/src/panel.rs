@@ -99,29 +99,3 @@ impl Panel {
         call!(panel_suite.Destroy(self.panel));
     }
 }
-
-/// The prototype's content: what checks keyboard focus, resizing and drawing in the panel.
-pub fn prototype_ui() -> Ui {
-    let mut text = String::from("Type here");
-    let mut clicks = 0;
-    let mut value = 0.5;
-    Box::new(move |ui| {
-        ui.heading("Scriptographer");
-        ui.label(format!(
-            "{:.0} × {:.0} pt at {} px/pt",
-            ui.max_rect().width(),
-            ui.max_rect().height(),
-            ui.ctx().pixels_per_point()
-        ));
-        ui.text_edit_multiline(&mut text);
-        if ui.button(format!("Clicked {clicks} times")).clicked() {
-            clicks += 1;
-        }
-        ui.add(egui::Slider::new(&mut value, 0.0..=1.0));
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for line in 1..=50 {
-                ui.label(format!("Line {line}"));
-            }
-        });
-    })
-}

@@ -12,3 +12,8 @@
 #include "AIUITheme.h"
 #include "AIMenu.h"
 #include "AIMenuGroups.h"
+#include "AIArt.h"
+#include "AIPath.h"
+#include "AIPathStyle.h"
+#include "AIDocument.h"
+#include "AIContext.h"

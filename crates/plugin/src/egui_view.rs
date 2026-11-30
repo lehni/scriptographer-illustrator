@@ -11,15 +11,19 @@ use std::{
 use egui_wgpu::wgpu;
 use objc2::{
     AnyThread as _, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
-    msg_send, rc::Retained, runtime::NSObjectProtocol, sel,
+    msg_send,
+    rc::Retained,
+    runtime::{AnyObject, NSObjectProtocol, Sel},
+    sel,
 };
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSEvent, NSEventModifierFlags, NSPasteboard, NSPasteboardTypeString,
-    NSResponder, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSResponder, NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
-    NSArray, NSObject, NSObjectNSDelayedPerforming, NSPoint, NSRect, NSRunLoopCommonModes, NSSize,
-    NSString,
+    NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSObject,
+    NSObjectNSDelayedPerforming, NSPoint, NSRange, NSRect, NSRunLoopCommonModes, NSSize, NSString,
+    NSUInteger,
 };
 use objc2_quartz_core::{CALayer, CAMetalLayer, kCAGravityTopLeft};
 use raw_window_handle::{
@@ -63,6 +67,58 @@ define_class!(
     pub struct EguiView;
 
     unsafe impl NSObjectProtocol for EguiView {}
+
+    /// A text input client, as text views are: hosts let such views have the keys they edit text
+    /// with, and the input methods of composed text need one.
+    unsafe impl NSTextInputClient for EguiView {
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, _string: &AnyObject, _range: NSRange) {
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command_by_selector(&self, _selector: Sel) {}
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn set_marked_text(&self, _string: &AnyObject, _selected: NSRange, _replacement: NSRange) {}
+
+        #[unsafe(method(unmarkText))]
+        fn unmark_text(&self) {}
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            NSRange::new(NSNotFound as usize, 0)
+        }
+
+        #[unsafe(method(markedRange))]
+        fn marked_range(&self) -> NSRange {
+            NSRange::new(NSNotFound as usize, 0)
+        }
+
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked_text(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        fn attributed_substring(&self, _range: NSRange, _actual: *mut NSRange) -> Option<Retained<NSAttributedString>> {
+            None
+        }
+
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn valid_attributes_for_marked_text(&self) -> Retained<NSArray<NSAttributedStringKey>> {
+            NSArray::new()
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        fn first_rect_for_character_range(&self, _range: NSRange, _actual: *mut NSRange) -> NSRect {
+            NSRect::ZERO
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        fn character_index_for_point(&self, _point: NSPoint) -> NSUInteger {
+            NSNotFound as NSUInteger
+        }
+    }
 
     impl EguiView {
         /// The view's own layer is the Metal layer, so frames, sizes and scales are the view's.
@@ -213,6 +269,24 @@ define_class!(
             }
         }
 
+        /// The Edit menu's actions, when the host sends them down the responder chain.
+        #[unsafe(method(copy:))]
+        fn copy_action(&self, _sender: Option<&AnyObject>) {
+            self.push(egui::Event::Copy);
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut_action(&self, _sender: Option<&AnyObject>) {
+            self.push(egui::Event::Cut);
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste_action(&self, _sender: Option<&AnyObject>) {
+            if let Some(text) = paste() {
+                self.push(egui::Event::Paste(text));
+            }
+        }
+
         #[unsafe(method(repaint))]
         fn repaint(&self) {
             if let Ok(mut state) = self.ivars().state.try_borrow_mut() {
@@ -330,18 +404,6 @@ impl EguiView {
             let characters = event.charactersIgnoringModifiers()?.to_string();
             egui::Key::from_name(&characters.to_uppercase())
         });
-        if pressed && modifiers.command {
-            match key {
-                Some(egui::Key::C) => events.push(egui::Event::Copy),
-                Some(egui::Key::X) => events.push(egui::Event::Cut),
-                Some(egui::Key::V) => {
-                    if let Some(text) = paste() {
-                        events.push(egui::Event::Paste(text));
-                    }
-                }
-                _ => {}
-            }
-        }
         if let Some(key) = key {
             events.push(egui::Event::Key {
                 key,

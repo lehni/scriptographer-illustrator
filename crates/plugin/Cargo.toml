@@ -16,11 +16,14 @@ workspace = true
 
 [dependencies]
 illustrator-sdk = { path = "../sdk" }
+# Scriptographer's runtime, from VectorCraft's checkout until it moves into scriptographer-core.
+scriptographer-runtime = { path = "../../../scriptographer-vectorcraft/crates/scriptographer/runtime", default-features = false, features = ["v8"] }
+serde_json = "1"
 egui = { version = "0.37", features = ["default_fonts"] }
 egui-wgpu = "0.37"
 pollster = "0.4"
 raw-window-handle = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSRunLoop", "NSObject"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSRunLoop", "NSObject", "NSArray", "NSAttributedString", "NSRange"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation"] }
-objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSEvent", "NSWindow", "NSTrackingArea", "NSPasteboard", "NSGraphics", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSEvent", "NSWindow", "NSTrackingArea", "NSPasteboard", "NSGraphics", "NSTextInputClient", "objc2-core-foundation"] }
