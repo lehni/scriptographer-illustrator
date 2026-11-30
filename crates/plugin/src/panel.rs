@@ -17,7 +17,7 @@ const TITLE: &str = "Scriptographer";
 pub struct Panel {
     panel: sdk::AIPanelRef,
     /// Held so the view lives as long as the panel.
-    _view: Retained<EguiView>,
+    view: Retained<EguiView>,
 }
 
 /// Adds the Window menu's item for the panel, during startup, as Illustrator requires.
@@ -82,7 +82,12 @@ impl Panel {
         let view = EguiView::new(mtm, host.bounds(), ui);
         host.addSubview(&view);
         call!(panel_suite.Show(panel, 1));
-        Ok(Self { panel, _view: view })
+        Ok(Self { panel, view })
+    }
+
+    /// Draws the panel again, as what it shows changed outside its own events.
+    pub fn repaint(&self) {
+        self.view.request_repaint(0.0);
     }
 
     pub fn toggle(&self, suites: &Suites) {
@@ -95,7 +100,7 @@ impl Panel {
     /// Illustrator requires panels to be destroyed when it shuts down.
     pub fn destroy(self, suites: &Suites) {
         let panel_suite = suites.panel;
-        self._view.removeFromSuperview();
+        self.view.removeFromSuperview();
         call!(panel_suite.Destroy(self.panel));
     }
 }

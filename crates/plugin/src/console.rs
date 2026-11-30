@@ -1,7 +1,9 @@
 //! The console: code typed into the panel runs in Scriptographer's runtime, on a project over the
 //! document (the bridge), and its output shows above it.
 
-use scriptographer_runtime::{Engine, Error, Runtime, Scope, V8};
+use std::time::Instant;
+
+use scriptographer_runtime::{Engine, Error, Modifiers, MouseEvent, Runtime, Scope, V8};
 
 use crate::bridge;
 use crate::suites::Suites;
@@ -16,6 +18,17 @@ pub struct Console {
     scope: Scope<Handle>,
     input: String,
     lines: Vec<Line>,
+    /// When the console started, for the time of tool events.
+    start: Instant,
+    /// The height of the input in the last frame, which the output leaves room for.
+    input_height: f32,
+}
+
+/// What Scriptographer's tool sends the script that defines its handlers.
+pub enum ToolEvent {
+    Mouse(MouseEvent, (f64, f64), Modifiers),
+    /// The tool was picked (`true`) or another one.
+    Activate(bool),
 }
 
 enum Line {
@@ -34,6 +47,8 @@ impl Console {
             scope,
             input: EXAMPLE.to_owned(),
             lines: Vec::new(),
+            start: Instant::now(),
+            input_height: 60.0,
         })
     }
 
@@ -44,24 +59,62 @@ impl Console {
         self.lines.push(Line::Input(source.clone()));
         let result = bridge::refresh(&mut self.runtime, &self.scope)
             .and_then(|()| self.runtime.execute(&self.scope, &source));
+        self.finish(result);
+    }
+
+    /// Sends `event` to the script the console last ran, when it made a tool, and writes what it
+    /// changed back.
+    pub fn tool_event(&mut self, event: ToolEvent) {
+        if !self.runtime.has_tool(&self.scope).unwrap_or(false) {
+            return;
+        }
+        let result = match event {
+            ToolEvent::Mouse(kind, point, modifiers) => {
+                let time = self.start.elapsed().as_secs_f64();
+                // The user may have changed the document since the last drag:
+                let refreshed = if kind == MouseEvent::Down {
+                    bridge::refresh(&mut self.runtime, &self.scope)
+                } else {
+                    Ok(())
+                };
+                refreshed.and_then(|()| {
+                    self.runtime
+                        .mouse_event(&self.scope, kind, point, modifiers, time)
+                })
+            }
+            ToolEvent::Activate(active) => self.runtime.activate_tool(&self.scope, active),
+        };
+        self.finish(result);
+    }
+
+    /// Shows what the script printed and how it failed, after writing what it changed back,
+    /// as far as it got.
+    fn finish(&mut self, result: Result<(), Error>) {
         self.lines
             .extend(self.runtime.take_output().into_iter().map(Line::Output));
-        // Written even when the script failed, as far as it got:
         let written = bridge::write_back(&mut self.runtime, &self.scope);
         for error in [result.err(), written.err()].into_iter().flatten() {
             self.lines.push(Line::Error(error.to_string()));
         }
     }
 
-    /// The console's panel: the output, and below it the input, which Cmd+Enter or Run runs.
+    /// The console's panel: the output, and below it the input, which Cmd+Enter or Run runs. Run
+    /// stays at the bottom, the input scrolls once it takes 40% of the panel, and the output
+    /// takes the rest.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let run_key =
             ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
-        let input_height = 90.0;
+        let spacing = ui.spacing().item_spacing.y;
+        let total = ui.available_height();
+        let input_height = self.input_height.min(total * 0.4);
+        // The separator and the button below the output, with the spacing between them:
+        let below = input_height + ui.spacing().interact_size.y + 6.0 + spacing * 3.0;
+        let output_height = (total - below).max(0.0);
         egui::ScrollArea::vertical()
+            .id_salt("output")
             .stick_to_bottom(true)
             .auto_shrink(false)
-            .max_height((ui.available_height() - input_height).max(40.0))
+            .max_height(output_height)
             .show(ui, |ui| {
                 for line in &self.lines {
                     let text = match line {
@@ -75,12 +128,19 @@ impl Console {
                 }
             });
         ui.separator();
-        ui.add(
-            egui::TextEdit::multiline(&mut self.input)
-                .code_editor()
-                .desired_rows(3)
-                .desired_width(f32::INFINITY),
-        );
+        let input = egui::ScrollArea::vertical()
+            .id_salt("input")
+            .max_height(total * 0.4)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.input)
+                        .code_editor()
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        // The input's height for the next frame's layout:
+        self.input_height = input.inner_rect.height();
         let run_button = ui.button("Run (Cmd+Enter)").clicked();
         if (run_key || run_button) && !self.input.trim().is_empty() {
             self.run();

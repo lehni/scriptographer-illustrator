@@ -21,3 +21,5 @@
 #include "AILayer.h"
 #include "AIUndo.h"
 #include "AICountedObject.h"
+#include "AITool.h"
+#include "AIEvent.h"

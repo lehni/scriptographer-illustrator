@@ -46,7 +46,7 @@ fn bundle(release: bool) -> Result<(), String> {
     let bundle = root.join("target/plug-ins").join(format!("{NAME}.aip"));
     let contents = bundle.join("Contents");
     let _ = fs::remove_dir_all(&bundle);
-    for dir in ["MacOS", "Resources/pipl"] {
+    for dir in ["MacOS", "Resources/pipl", "Resources/svg", "Resources/txt"] {
         fs::create_dir_all(contents.join(dir)).map_err(|error| error.to_string())?;
     }
     copy(&target.join(NAME), &contents.join("MacOS").join(NAME))?;
@@ -61,6 +61,15 @@ fn bundle(release: bool) -> Result<(), String> {
     write(
         &contents.join("Resources/pipl/plugin.pipl"),
         &pipl::encode(NAME, ENTRY_POINT),
+    )?;
+    // The tool's icon, which the plug-in names by its resource ID (`tool::ICON`):
+    copy(
+        &root.join("resources/tool.svg"),
+        &contents.join("Resources/svg/ScriptographerTool_N@2x.svg"),
+    )?;
+    write(
+        &contents.join("Resources/txt/IDToFile.txt"),
+        b"16000.svg\t\tScriptographerTool_N@2x.svg\n",
     )?;
     run(Command::new("codesign")
         .args(["--force", "--sign", "-"])

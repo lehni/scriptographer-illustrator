@@ -44,10 +44,11 @@ pub struct Suites {
     pub counted: &'static sdk::AICountedObjectSuite,
     pub layer: &'static sdk::AILayerSuite,
     pub undo: &'static sdk::AIUndoSuite,
+    pub tool: &'static sdk::AIToolSuite,
 }
 
 /// The name and version of each suite, as `Suites` holds them, to acquire and release them.
-const SUITES: [(&CStr, u32); 14] = [
+const SUITES: [(&CStr, u32); 15] = [
     (sdk::kSPAccessSuite, sdk::kSPAccessSuiteVersion),
     (sdk::kAINotifierSuite, sdk::kAINotifierSuiteVersion),
     (
@@ -68,6 +69,7 @@ const SUITES: [(&CStr, u32); 14] = [
     ),
     (sdk::kAILayerSuite, sdk::kAILayerSuiteVersion),
     (sdk::kAIUndoSuite, sdk::kAIUndoSuiteVersion),
+    (sdk::kAIToolSuite, sdk::kAIToolSuiteVersion),
 ];
 
 impl Suites {
@@ -104,6 +106,7 @@ impl Suites {
                 counted: &*pointers[11].cast(),
                 layer: &*pointers[12].cast(),
                 undo: &*pointers[13].cast(),
+                tool: &*pointers[14].cast(),
             })
         }
     }

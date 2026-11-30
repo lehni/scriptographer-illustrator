@@ -355,7 +355,7 @@ impl EguiView {
 
     /// Paints on a later turn of the run loop: for egui's own timers (a blinking cursor, an
     /// animation), and when a paint is asked for while one runs.
-    fn request_repaint(&self, delay: f64) {
+    pub fn request_repaint(&self, delay: f64) {
         let Ok(mut state) = self.ivars().state.try_borrow_mut() else {
             return;
         };

@@ -8,15 +8,19 @@ mod egui_view;
 mod log;
 mod panel;
 mod suites;
+mod tool;
 mod unicode;
 
 use std::{
     cell::RefCell,
     ffi::{CStr, c_char, c_void},
+    rc::Rc,
 };
 
+use console::{Console, ToolEvent};
 use illustrator_sdk as sdk;
 use panel::Panel;
+use scriptographer_runtime::MouseEvent;
 use suites::{Suites, call, check};
 
 /// The plug-in between Startup and Shutdown. Illustrator calls the plug-in on its main thread only.
@@ -28,6 +32,8 @@ struct Plugin {
     menu_item: sdk::AIMenuItemHandle,
     /// Made once Illustrator has started, destroyed when it shuts down.
     panel: Option<Panel>,
+    /// The panel's console, which Scriptographer's tool runs the script of too.
+    console: Option<Rc<RefCell<Console>>>,
 }
 
 thread_local! {
@@ -107,6 +113,27 @@ fn handle(caller: &CStr, selector: &CStr, data: &sdk::SPMessageData) -> Result<(
             }
         });
     }
+    if caller == sdk::kCallerAITool {
+        // SAFETY: tool messages come with a tool message.
+        let message = unsafe { &*(data as *const sdk::SPMessageData).cast::<sdk::AIToolMessage>() };
+        let mouse = |kind| ToolEvent::Mouse(kind, tool::point(message), tool::modifiers(message));
+        let event = if selector == sdk::kSelectorAIToolMouseDown {
+            Some(mouse(MouseEvent::Down))
+        } else if selector == sdk::kSelectorAIToolMouseDrag {
+            Some(mouse(MouseEvent::Move))
+        } else if selector == sdk::kSelectorAIToolMouseUp {
+            Some(mouse(MouseEvent::Up))
+        } else if selector == sdk::kSelectorAISelectTool {
+            Some(ToolEvent::Activate(true))
+        } else if selector == sdk::kSelectorAIDeselectTool {
+            Some(ToolEvent::Activate(false))
+        } else {
+            None
+        };
+        if let Some(event) = event {
+            tool_event(event);
+        }
+    }
     // Unload and Reload (kSPAccessCaller) need nothing: the plug-in stays loaded (`Plugin::access`).
     Ok(())
 }
@@ -128,6 +155,7 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
     }
     let plugin = data.self_;
     let menu_item = panel::add_menu_item(plugin, &suites)?;
+    tool::add(plugin, &suites)?;
     let notifier = suites.notifier;
     for (name, kind) in [
         (
@@ -158,6 +186,7 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             plugin,
             menu_item,
             panel: None,
+            console: None,
         })
     });
     Ok(())
@@ -169,27 +198,54 @@ fn create_panel() -> Result<(), sdk::ASErr> {
             suites,
             plugin,
             panel,
+            console,
             ..
         }) = state
         else {
             return Ok(());
         };
         let (suites, plugin) = (*suites, *plugin);
-        let mut console = console::Console::new(suites);
-        let ui: egui_view::Ui = Box::new(move |ui| match &mut console {
+        let made = Console::new(suites).map(|made| Rc::new(RefCell::new(made)));
+        let shown = made
+            .as_ref()
+            .map(Rc::clone)
+            .map_err(|error| error.to_string());
+        let ui: egui_view::Ui = Box::new(move |ui| match &shown {
             Ok(console) => {
                 // What the console runs reads and changes the document.
                 let _context = suites::AppContext::push(&suites, plugin);
-                console.ui(ui);
+                if let Ok(mut console) = console.try_borrow_mut() {
+                    console.ui(ui);
+                }
             }
             Err(error) => {
                 ui.label(format!("The runtime failed to start: {error}"));
             }
         });
         *panel = Some(Panel::create(plugin, &suites, ui)?);
+        *console = made.ok();
         log::line("Panel created");
         Ok(())
     })
+}
+
+/// Sends a tool message to the console's script, then shows what it printed.
+fn tool_event(event: ToolEvent) {
+    let console =
+        PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));
+    if let Some(console) = console
+        && let Ok(mut console) = console.try_borrow_mut()
+    {
+        console.tool_event(event);
+    }
+    PLUGIN.with_borrow(|state| {
+        if let Some(Plugin {
+            panel: Some(panel), ..
+        }) = state
+        {
+            panel.repaint();
+        }
+    });
 }
 
 fn destroy_panel() {
@@ -207,9 +263,12 @@ fn shutdown() {
         suites,
         access,
         panel,
+        console,
         ..
     }) = PLUGIN.take()
     {
+        // The bridge in the console's runtime releases its UIDs with the suites:
+        drop(console);
         if let Some(panel) = panel {
             panel.destroy(&suites);
         }
