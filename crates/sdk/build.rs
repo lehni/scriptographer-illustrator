@@ -50,7 +50,7 @@ fn generate(api: &Path, out: &Path) -> Result<(), String> {
         .allowlist_type("AIArtUserAttr|AIArtBoundsOptions|AIEventModifersValue|AIStyleFilterPreferredInputArtType|AIStyleFilterFlags|AIUIThemeSelector|AIUIComponentColor|AIToolOptions|AITimerOptions|AITransformArtOptions|AIRealMatrix|AIDrawArtData|AIDrawArtOutputTypeValue|AIDrawArtFlagsValue|AIColorConvertOptions")
         .allowlist_var("kNoTool|kToolWants\\w*")
         // The text engine's suites, which have no prefix:
-        .allowlist_type("(ATE::)?(TextRange|TextRunsIterator|TextFramesIterator|CharFeatures|ParaFeatures|Story|TextFrame|Font|ApplicationPaint)Suite|AITextType|(ATE::)?(ParagraphJustification|FrameAlignment)")
+        .allowlist_type("(ATE::)?(TextRange|TextRunsIterator|TextFramesIterator|CharFeatures|ParaFeatures[12]?|Story|TextFrame|Font|ApplicationPaint)Suite|AITextType|(ATE::)?(ParagraphJustification|FrameAlignment)")
         .allowlist_var("k(TextRange|TextRunsIterator|TextFramesIterator|CharFeatures|ParaFeatures|Story|TextFrame|Font|ApplicationPaint)Suite\\w*")
         .allowlist_var("CONSTANT_k\\w*")
         .parse_callbacks(Box::new(Constants))

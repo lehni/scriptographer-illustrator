@@ -35,12 +35,14 @@ macro_rules! release {
 
 /// The suites text needs.
 struct TextSuites {
+    /// The plug-in's suites, for the colours.
+    suites: Suites,
     frame: OptionalSuite<sdk::AITextFrameSuite>,
     ate_frame: OptionalSuite<sdk::ATE_TextFrameSuite>,
     range: OptionalSuite<sdk::ATE_TextRangeSuite>,
     runs: OptionalSuite<sdk::ATE_TextRunsIteratorSuite>,
     chars: OptionalSuite<sdk::ATE_CharFeaturesSuite>,
-    paras: OptionalSuite<sdk::ATE_ParaFeaturesSuite>,
+    paras: OptionalSuite<sdk::ATE_ParaFeatures1Suite>,
     story: OptionalSuite<sdk::ATE_StorySuite>,
     frames: OptionalSuite<sdk::ATE_TextFramesIteratorSuite>,
     font: OptionalSuite<sdk::ATE_FontSuite>,
@@ -88,7 +90,7 @@ impl TextSuites {
             paras: OptionalSuite::acquire(
                 basic,
                 sdk::kParaFeaturesSuite,
-                sdk::kParaFeaturesSuiteVersion,
+                sdk::kParaFeaturesSuiteVersion101,
             )?,
             story: OptionalSuite::acquire(basic, sdk::kStorySuite, sdk::kStorySuiteVersion)?,
             frames: OptionalSuite::acquire(
