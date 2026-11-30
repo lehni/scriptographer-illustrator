@@ -8,9 +8,10 @@
 use illustrator_sdk as sdk;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
-use scriptographer_runtime::overlay::kurbo::{BezPath, Cap, Join, PathEl, Point};
-use scriptographer_runtime::overlay::{Command, Image, Paint, Recording, View};
+use scriptographer_runtime::overlay::kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Vec2};
+use scriptographer_runtime::overlay::{Command, Gradient, Image, Paint, Recording, View};
 
+use crate::bridge::write::{GradientPoints, GradientStop, gradient_color};
 use crate::suites::{OptionalSuite, Suites, call, check};
 
 pub struct Overlay {
@@ -26,6 +27,8 @@ pub struct Overlay {
     /// The document and the view the scripts' draw handlers last drew for, and what they drew.
     drawn_for: Option<(sdk::AIDocumentHandle, View)>,
     drawn: Vec<Drawn>,
+    /// The gradients its art paints with, the document's, which go with it.
+    gradients: Vec<sdk::AIGradientHandle>,
     /// Whether it shows the outlines of what effects draw during a drag.
     has_previews: bool,
 }
@@ -81,6 +84,7 @@ impl Overlay {
             dictionary: None,
             drawn_for: None,
             drawn: Vec::new(),
+            gradients: Vec::new(),
             has_previews: false,
         })
     }
@@ -192,6 +196,10 @@ impl Overlay {
     fn clear(&mut self) {
         let dictionary_suite = self.suites.dictionary;
         let drawn = std::mem::take(&mut self.drawn);
+        let gradient_suite = self.suites.gradient;
+        for gradient in std::mem::take(&mut self.gradients) {
+            call!(gradient_suite.DeleteGradient(gradient));
+        }
         let Some((document, dictionary)) = self.dictionary else {
             return;
         };
@@ -222,51 +230,43 @@ impl Overlay {
     /// Turns a recording into art, a dictionary entry for each fill and stroke, and images.
     fn add_recording(&mut self, recording: &Recording) {
         // From the view's points back to the artwork: Paper.js's y is Illustrator's, negated.
-        let [a, b, c, d, tx, ty] = recording.view.matrix;
-        let det = a * d - b * c;
-        if det.abs() < 1e-12 {
+        let view = Affine::new(recording.view.matrix);
+        if view.determinant().abs() < 1e-12 {
             return;
         }
+        let artwork = Affine::FLIP_Y * view.inverse();
         let to_artwork = |p: Point| {
-            let (x, y) = (p.x - tx, p.y - ty);
-            let (px, py) = ((d * x - c * y) / det, (a * y - b * x) / det);
-            sdk::AIRealPoint { h: px, v: -py }
+            let p = artwork * p;
+            sdk::AIRealPoint { h: p.x, v: p.y }
         };
         // Lengths in the view's points, in the artwork's:
-        let scale = 1.0 / det.abs().sqrt();
+        let scale = 1.0 / view.determinant().abs().sqrt();
         for command in &recording.commands {
             match command {
-                // Gradients drawn as Illustrator's come later; until then their pixels:
-                Command::Fill {
-                    paint: Paint::Gradient { fallback, .. },
-                    ..
-                }
-                | Command::Stroke {
-                    paint: Paint::Gradient { fallback, .. },
-                    ..
-                } => {
-                    self.add_image(fallback.rect, &fallback.image);
-                }
                 Command::Fill {
                     path,
-                    paint: Paint::Solid(color),
+                    paint,
                     even_odd,
                 } => {
+                    let Some((color, alpha)) = self.color(paint, artwork) else {
+                        self.add_fallback(paint);
+                        continue;
+                    };
                     self.add_path(
                         path,
                         &to_artwork,
                         |style| {
                             style.fillPaint = 1;
-                            style.fill.color = rgb(color);
+                            style.fill.color = color;
                             style.strokePaint = 0;
                             style.evenodd = u8::from(*even_odd) as _;
                         },
-                        color[3],
+                        alpha,
                     );
                 }
                 Command::Stroke {
                     path,
-                    paint: Paint::Solid(color),
+                    paint,
                     width,
                     cap,
                     join,
@@ -274,6 +274,10 @@ impl Overlay {
                     dash,
                     dash_offset,
                 } => {
+                    let Some((color, alpha)) = self.color(paint, artwork) else {
+                        self.add_fallback(paint);
+                        continue;
+                    };
                     self.add_path(
                         path,
                         &to_artwork,
@@ -281,7 +285,7 @@ impl Overlay {
                             style.fillPaint = 0;
                             style.strokePaint = 1;
                             let stroke = &mut style.stroke;
-                            stroke.color = rgb(color);
+                            stroke.color = color;
                             stroke.width = width * scale;
                             stroke.cap = match cap {
                                 Cap::Round => sdk::AILineCap_kAIRoundCap,
@@ -301,15 +305,88 @@ impl Overlay {
                             stroke.dash.array[..dashes.len()].copy_from_slice(&dashes);
                             stroke.dash.offset = (dash_offset * scale) as f32;
                         },
-                        color[3],
+                        alpha,
                     );
                 }
                 Command::Image { rect, image } => {
                     self.add_image(*rect, image);
                 }
-                // Clipping isn't drawn yet: what's clipped shows whole.
+                // Illustrator draws art outside the document only on its own: not in clipping
+                // groups, nor with a mask, and its drawing takes no clip but a rectangle. What's
+                // clipped shows whole.
                 Command::PushClip { .. } | Command::PopClip => {}
             }
+        }
+    }
+
+    /// The colour of `paint` and its opacity: a gradient becomes Illustrator's, its space taken to
+    /// the artwork's by `artwork` after its own transform. None for a radial gradient whose inner
+    /// circle has a radius, which Illustrator's gradients don't have.
+    fn color(&mut self, paint: &Paint, artwork: Affine) -> Option<(sdk::AIColor, f32)> {
+        let (kind, stops, transform) = match paint {
+            Paint::Solid(color) => return Some((rgb(color), color[3])),
+            Paint::Gradient {
+                kind,
+                stops,
+                transform,
+                ..
+            } => (kind, stops, transform),
+        };
+        // Illustrator draws radial gradients whose matrix flips as their end colour: the gradient's
+        // points flip instead, and its matrix flips them back.
+        let flip = Affine::FLIP_Y;
+        let xy = |p: Point| {
+            let p = flip * p;
+            (p.x, p.y)
+        };
+        let (radial, points) = match *kind {
+            Gradient::Linear { start, end } => (
+                false,
+                GradientPoints {
+                    origin: xy(start),
+                    destination: xy(end),
+                    highlight: None,
+                },
+            ),
+            Gradient::Radial {
+                start_center,
+                start_radius,
+                end_center,
+                end_radius,
+            } if start_radius < 1e-9 => (
+                true,
+                GradientPoints {
+                    origin: xy(end_center),
+                    destination: xy(end_center + Vec2::new(end_radius, 0.0)),
+                    highlight: Some(xy(start_center)),
+                },
+            ),
+            Gradient::Radial { .. } => return None,
+        };
+        let stops: Vec<_> = stops
+            .iter()
+            .map(|stop| GradientStop {
+                offset: f64::from(stop.offset),
+                color: rgb(&stop.color),
+                opacity: f64::from(stop.color[3]),
+            })
+            .collect();
+        let color = gradient_color(
+            &self.suites,
+            radial,
+            &stops,
+            points,
+            (artwork * *transform * flip).as_coeffs(),
+        )?;
+        // SAFETY: the union's field is the one `kind` names, a gradient.
+        self.gradients.push(unsafe { color.c.b.gradient });
+        Some((color, 1.0))
+    }
+
+    /// The pixels of `paint`'s drawing, for what Illustrator's gradients can't draw.
+    fn add_fallback(&mut self, paint: &Paint) {
+        if let Paint::Gradient { fallback, .. } = paint {
+            self.add_image(fallback.rect, &fallback.image);
         }
     }
 
@@ -468,56 +545,66 @@ impl Overlay {
         let drawer_suite = self.drawer.suite;
         let [a, b, c, d, tx, ty] = view.matrix;
         let mut port = None;
+        let release_port = |port: &mut Option<*mut sdk::AIAGMPort>| {
+            if let Some(mut taken) = port.take().filter(|port| !port.is_null())
+                && let Some(release) = drawer_suite.ReleaseAGMPort
+            {
+                // SAFETY: the port GetAGMPort gave.
+                unsafe { release(&mut taken) };
+            }
+        };
+        let draw_suite = self.draw_art.suite;
+        let draw_art = |port: &mut Option<*mut sdk::AIAGMPort>, art, flags: u32| {
+            let port = *port.get_or_insert_with(|| {
+                drawer_suite.GetAGMPort.map_or(std::ptr::null_mut(), |get| {
+                    // SAFETY: the drawer of this draw message.
+                    unsafe { get(message.drawer) }
+                })
+            });
+            if port.is_null() {
+                return;
+            }
+            let mut data = sdk::AIDrawArtData {
+                version: sdk::kAIDrawArtSuiteVersion as i16,
+                flags: flags as _,
+                type_: sdk::AIDrawArtOutputTypeValue_kAIDrawArtAGMPortOutput as _,
+                // The view's transform, which DrawArt takes with Illustrator's y up:
+                matrix: sdk::AIRealMatrix { a, b, c, d, tx, ty },
+                art,
+                destClipRect: sdk::AIRealRect {
+                    left: 0.0,
+                    top: 0.0,
+                    right: view.width,
+                    bottom: view.height,
+                },
+                greekThreshold: -1.0,
+                ..Default::default()
+            };
+            data.output.port = sdk::AIDrawArtAGMPort {
+                port,
+                portBounds: sdk::AIRect {
+                    left: 0,
+                    top: 0,
+                    right: view.width as i32,
+                    bottom: view.height as i32,
+                },
+            };
+            let options = sdk::AIColorConvertOptions {
+                purpose: sdk::AIColorConvertOptions_Purpose_kForPreview,
+            };
+            let error = call!(draw_suite.DrawArt(&mut data, &options));
+            if error != 0 {
+                crate::log::line(&format!(
+                    "Overlay: drawing failed: {}",
+                    crate::suites::error_name(error)
+                ));
+            }
+        };
+        // In colour, not as outlines:
+        let preview = sdk::AIDrawArtFlagsValue_kAIDrawArtPreviewMask as u32;
         for drawn in &self.drawn {
             match drawn {
-                Drawn::Art(art) => {
-                    let port = *port.get_or_insert_with(|| {
-                        drawer_suite.GetAGMPort.map_or(std::ptr::null_mut(), |get| {
-                            // SAFETY: the drawer of this draw message.
-                            unsafe { get(message.drawer) }
-                        })
-                    });
-                    if port.is_null() {
-                        continue;
-                    }
-                    let mut data = sdk::AIDrawArtData {
-                        version: sdk::kAIDrawArtSuiteVersion as i16,
-                        // In colour, not as outlines:
-                        flags: sdk::AIDrawArtFlagsValue_kAIDrawArtPreviewMask as _,
-                        type_: sdk::AIDrawArtOutputTypeValue_kAIDrawArtAGMPortOutput as _,
-                        // The view's transform, which DrawArt takes with Illustrator's y up:
-                        matrix: sdk::AIRealMatrix { a, b, c, d, tx, ty },
-                        art: *art,
-                        destClipRect: sdk::AIRealRect {
-                            left: 0.0,
-                            top: 0.0,
-                            right: view.width,
-                            bottom: view.height,
-                        },
-                        greekThreshold: -1.0,
-                        ..Default::default()
-                    };
-                    data.output.port = sdk::AIDrawArtAGMPort {
-                        port,
-                        portBounds: sdk::AIRect {
-                            left: 0,
-                            top: 0,
-                            right: view.width as i32,
-                            bottom: view.height as i32,
-                        },
-                    };
-                    let options = sdk::AIColorConvertOptions {
-                        purpose: sdk::AIColorConvertOptions_Purpose_kForPreview,
-                    };
-                    let draw_suite = self.draw_art.suite;
-                    let error = call!(draw_suite.DrawArt(&mut data, &options));
-                    if error != 0 {
-                        crate::log::line(&format!(
-                            "Overlay: drawing failed: {}",
-                            crate::suites::error_name(error)
-                        ));
-                    }
-                }
+                Drawn::Art(art) => draw_art(&mut port, *art, preview),
                 Drawn::Png { png, rect } => {
                     call!(drawer_suite.DrawPNGImageCenteredUnscaled(
                         message.drawer,
@@ -528,12 +615,7 @@ impl Overlay {
                 }
             }
         }
-        if let Some(mut port) = port.filter(|port| !port.is_null())
-            && let Some(release) = drawer_suite.ReleaseAGMPort
-        {
-            // SAFETY: the port GetAGMPort gave.
-            unsafe { release(&mut port) };
-        }
+        release_port(&mut port);
     }
 }
 

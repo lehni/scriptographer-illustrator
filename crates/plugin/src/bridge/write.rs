@@ -714,7 +714,62 @@ fn gradient(suites: &Suites, values: &[Json]) -> Option<sdk::AIColor> {
         let point = values.get(index)?.as_array()?;
         Some((point.first()?.as_f64()?, -point.get(1)?.as_f64()?))
     };
-    let (origin, destination) = (point(1)?, point(2)?);
+    let last = stops.len().saturating_sub(1).max(1);
+    let stops: Vec<_> = stops
+        .iter()
+        .enumerate()
+        .map(|(n, stop)| {
+            let stop_color = stop.get(0).unwrap_or(stop);
+            let offset = stop.get(1).and_then(Json::as_f64);
+            GradientStop {
+                offset: offset.unwrap_or(n as f64 / last as f64),
+                color: color(suites, stop_color).unwrap_or_default(),
+                opacity: stop_color.get(3).and_then(Json::as_f64).unwrap_or(1.0),
+            }
+        })
+        .collect();
+    gradient_color(
+        suites,
+        radial,
+        &stops,
+        GradientPoints {
+            origin: point(1)?,
+            destination: point(2)?,
+            highlight: point(3),
+        },
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    )
+}
+
+/// A stop of a gradient: its offset from 0 to 1, its colour and its opacity.
+pub struct GradientStop {
+    pub offset: f64,
+    pub color: sdk::AIColor,
+    pub opacity: f64,
+}
+
+/// Where a gradient goes: from its origin to its destination (a radial one's centre and a point on
+/// its circle), with a radial one's highlight.
+pub struct GradientPoints {
+    pub origin: (f64, f64),
+    pub destination: (f64, f64),
+    pub highlight: Option<(f64, f64)>,
+}
+
+/// A colour of a new gradient of the document's, linear or `radial`, with `stops`, at `points`
+/// in the space that `matrix` (`[a, b, c, d, tx, ty]`) takes to the artwork's.
+pub fn gradient_color(
+    suites: &Suites,
+    radial: bool,
+    stops: &[GradientStop],
+    points: GradientPoints,
+    [a, b, c, d, tx, ty]: [f64; 6],
+) -> Option<sdk::AIColor> {
+    let GradientPoints {
+        origin,
+        destination,
+        highlight,
+    } = points;
     let polar = |(x, y): (f64, f64)| {
         let (dx, dy) = (x - origin.0, y - origin.1);
         (dy.atan2(dx).to_degrees(), dx.hypot(dy))
@@ -730,15 +785,12 @@ fn gradient(suites: &Suites, values: &[Json]) -> Option<sdk::AIColor> {
     };
     call!(gradient_suite.SetGradientType(handle, kind as i16));
     // A new gradient has two stops, which the first ones replace:
-    let last = stops.len().saturating_sub(1).max(1);
     for (n, stop) in stops.iter().enumerate() {
-        let stop_color = stop.get(0).unwrap_or(stop);
-        let offset = stop.get(1).and_then(Json::as_f64);
         let mut ai_stop = sdk::AIGradientStop {
             midPoint: 50.0,
-            rampPoint: offset.unwrap_or(n as f64 / last as f64) * 100.0,
-            color: color(suites, stop_color).unwrap_or_default(),
-            opacity: stop_color.get(3).and_then(Json::as_f64).unwrap_or(1.0),
+            rampPoint: stop.offset * 100.0,
+            color: stop.color,
+            opacity: stop.opacity,
         };
         if n < 2 {
             call!(gradient_suite.SetNthGradientStop(handle, n as i16, &mut ai_stop));
@@ -746,7 +798,7 @@ fn gradient(suites: &Suites, values: &[Json]) -> Option<sdk::AIColor> {
             call!(gradient_suite.InsertGradientStop(handle, n as i16, &mut ai_stop));
         }
     }
-    let (hilite_angle, hilite_length) = match point(3) {
+    let (hilite_angle, hilite_length) = match highlight {
         Some(highlight) if radial && length > 0.0 => {
             let (angle, distance) = polar(highlight);
             (angle, distance / length)
@@ -765,14 +817,7 @@ fn gradient(suites: &Suites, values: &[Json]) -> Option<sdk::AIColor> {
         },
         gradientAngle: angle,
         gradientLength: length,
-        matrix: sdk::AIRealMatrix {
-            a: 1.0,
-            b: 0.0,
-            c: 0.0,
-            d: 1.0,
-            tx: 0.0,
-            ty: 0.0,
-        },
+        matrix: sdk::AIRealMatrix { a, b, c, d, tx, ty },
         hiliteAngle: hilite_angle,
         hiliteLength: hilite_length,
     };
