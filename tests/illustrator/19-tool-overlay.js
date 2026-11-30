@@ -16,19 +16,19 @@ select
 down 50 40
 //@overlay
 //@expect
-1
+drawn
 //@tool
 drag 60 40
 //@overlay
 //@expect
-1
+drawn
 //@tool
 drag 70 50
 //@overlay
 //@expect
-1
+drawn
 //@tool
 up 70 50
 //@overlay
 //@expect
-1
+drawn

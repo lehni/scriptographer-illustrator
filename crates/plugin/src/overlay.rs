@@ -1,11 +1,15 @@
 //! The overlay of the items' draw handlers (`onDraw`), as VectorCraft shows it: once a script's
-//! work is done, the runtime draws them into pixels for the document's view, which an Illustrator
+//! work is done, the runtime records what they draw for the document's view, which an Illustrator
 //! annotator shows over the artwork until the next work, or a change of the view, draws them again.
+//! The recording becomes Illustrator art of the plug-in's own, outside the document, which
+//! Illustrator draws itself into the annotation: sharp, precise, and as fast as its own drawing.
+//! What vectors can't draw comes as images, drawn as PNGs.
 
 use illustrator_sdk as sdk;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
-use scriptographer_runtime::overlay::{Overlay as Pixels, View};
+use scriptographer_runtime::overlay::kurbo::{BezPath, Cap, Join, PathEl, Point};
+use scriptographer_runtime::overlay::{Command, Image, Paint, Recording, View};
 
 use crate::suites::{OptionalSuite, Suites, call, check};
 
@@ -13,17 +17,22 @@ pub struct Overlay {
     annotator: OptionalSuite<sdk::AIAnnotatorSuite>,
     drawer: OptionalSuite<sdk::AIAnnotatorDrawerSuite>,
     view: OptionalSuite<sdk::AIDocumentViewSuite>,
-    document: &'static sdk::AIDocumentSuite,
-    /// The document and the view the scripts' draw handlers last drew for, and what each drew, as
-    /// a PNG of the part of the view it drew in.
+    draw_art: OptionalSuite<sdk::AIDrawArtSuite>,
+    blend: OptionalSuite<sdk::AIBlendStyleSuite>,
+    suites: Suites,
+    /// Where the overlay's art lives: a dictionary of the plug-in's own, outside the artwork, for
+    /// the document it was made in, as Illustrator makes dictionaries for one.
+    dictionary: Option<(sdk::AIDocumentHandle, sdk::AIDictionaryRef)>,
+    /// The document and the view the scripts' draw handlers last drew for, and what they drew.
     drawn_for: Option<(sdk::AIDocumentHandle, View)>,
     drawn: Vec<Drawn>,
 }
 
-struct Drawn {
-    png: Vec<u8>,
-    /// Where it goes in the view, in its points.
-    rect: sdk::AIRect,
+/// A part of what the draw handlers drew: art in the dictionary, in artwork coordinates, or an
+/// image of what vectors can't draw, at where it goes in the view's points.
+enum Drawn {
+    Art(sdk::AIArtHandle),
+    Png { png: Vec<u8>, rect: sdk::AIRect },
 }
 
 impl Overlay {
@@ -45,6 +54,13 @@ impl Overlay {
             sdk::kAIDocumentViewSuite,
             sdk::kAIDocumentViewSuiteVersion,
         )?;
+        let draw_art =
+            OptionalSuite::acquire(basic, sdk::kAIDrawArtSuite, sdk::kAIDrawArtSuiteVersion)?;
+        let blend = OptionalSuite::acquire(
+            basic,
+            sdk::kAIBlendStyleSuite,
+            sdk::kAIBlendStyleSuiteVersion,
+        )?;
         let annotator_suite = annotator.suite;
         let mut handle = std::ptr::null_mut();
         check(call!(annotator_suite.AddAnnotator(
@@ -57,7 +73,10 @@ impl Overlay {
             annotator,
             drawer,
             view,
-            document: suites.document,
+            draw_art,
+            blend,
+            suites: *suites,
+            dictionary: None,
             drawn_for: None,
             drawn: Vec::new(),
         })
@@ -121,26 +140,255 @@ impl Overlay {
     }
 
     fn current_document(&self) -> sdk::AIDocumentHandle {
-        let document_suite = self.document;
+        let document_suite = self.suites.document;
         let mut document = std::ptr::null_mut();
         call!(document_suite.GetDocument(&mut document));
         document
     }
 
-    /// Keeps `pixels`, what the scripts' draw handlers drew for `view`. Returns whether what shows
-    /// changed, for [`Overlay::invalidate`].
-    pub fn set(&mut self, view: View, pixels: Vec<Pixels>) -> bool {
+    /// Keeps what the scripts' draw handlers recorded for `view`, as art of its own. Returns
+    /// whether what shows changed, for [`Overlay::invalidate`].
+    pub fn set(&mut self, view: View, recordings: Vec<Recording>) -> bool {
         let had = !self.drawn.is_empty();
+        self.clear();
         self.drawn_for = Some((self.current_document(), view));
-        self.drawn = pixels
-            .iter()
-            .filter_map(|pixels| encode(view, pixels))
-            .collect();
+        for recording in recordings {
+            self.add_recording(&recording);
+        }
         had || !self.drawn.is_empty()
     }
 
-    /// Where what's shown goes in the view, in its points: `[left, top, right, bottom]` each, as
-    /// Illustrator draws it for the current document.
+    /// Lets go of the art it drew, and of its dictionary when the document isn't its own.
+    fn clear(&mut self) {
+        let dictionary_suite = self.suites.dictionary;
+        let drawn = std::mem::take(&mut self.drawn);
+        let Some((document, dictionary)) = self.dictionary else {
+            return;
+        };
+        for (index, drawn) in drawn.into_iter().enumerate() {
+            if let Drawn::Art(_) = drawn {
+                let key = entry_key(&self.suites, index);
+                call!(dictionary_suite.DeleteEntry(dictionary, key));
+            }
+        }
+        if document != self.current_document() {
+            call!(dictionary_suite.Release(dictionary));
+            self.dictionary = None;
+        }
+    }
+
+    /// The dictionary for the current document's art, made when first needed.
+    fn dictionary(&mut self) -> Option<sdk::AIDictionaryRef> {
+        if let Some((_, dictionary)) = self.dictionary {
+            return Some(dictionary);
+        }
+        let dictionary_suite = self.suites.dictionary;
+        let mut dictionary = std::ptr::null_mut();
+        check(call!(dictionary_suite.CreateDictionary(&mut dictionary))).ok()?;
+        self.dictionary = Some((self.current_document(), dictionary));
+        Some(dictionary)
+    }
+
+    /// Turns a recording into art, a dictionary entry for each fill and stroke, and images.
+    fn add_recording(&mut self, recording: &Recording) {
+        // From the view's points back to the artwork: Paper.js's y is Illustrator's, negated.
+        let [a, b, c, d, tx, ty] = recording.view.matrix;
+        let det = a * d - b * c;
+        if det.abs() < 1e-12 {
+            return;
+        }
+        let to_artwork = |p: Point| {
+            let (x, y) = (p.x - tx, p.y - ty);
+            let (px, py) = ((d * x - c * y) / det, (a * y - b * x) / det);
+            sdk::AIRealPoint { h: px, v: -py }
+        };
+        // Lengths in the view's points, in the artwork's:
+        let scale = 1.0 / det.abs().sqrt();
+        for command in &recording.commands {
+            match command {
+                // Gradients drawn as Illustrator's come later; until then their pixels:
+                Command::Fill {
+                    paint: Paint::Gradient { fallback, .. },
+                    ..
+                }
+                | Command::Stroke {
+                    paint: Paint::Gradient { fallback, .. },
+                    ..
+                } => {
+                    self.add_image(fallback.rect, &fallback.image);
+                }
+                Command::Fill {
+                    path,
+                    paint: Paint::Solid(color),
+                    even_odd,
+                } => {
+                    self.add_path(
+                        path,
+                        &to_artwork,
+                        |style| {
+                            style.fillPaint = 1;
+                            style.fill.color = rgb(color);
+                            style.strokePaint = 0;
+                            style.evenodd = u8::from(*even_odd) as _;
+                        },
+                        color[3],
+                    );
+                }
+                Command::Stroke {
+                    path,
+                    paint: Paint::Solid(color),
+                    width,
+                    cap,
+                    join,
+                    miter_limit,
+                    dash,
+                    dash_offset,
+                } => {
+                    self.add_path(
+                        path,
+                        &to_artwork,
+                        |style| {
+                            style.fillPaint = 0;
+                            style.strokePaint = 1;
+                            let stroke = &mut style.stroke;
+                            stroke.color = rgb(color);
+                            stroke.width = width * scale;
+                            stroke.cap = match cap {
+                                Cap::Round => sdk::AILineCap_kAIRoundCap,
+                                Cap::Square => sdk::AILineCap_kAIProjectingCap,
+                                Cap::Butt => sdk::AILineCap_kAIButtCap,
+                            };
+                            stroke.join = match join {
+                                Join::Round => sdk::AILineJoin_kAIRoundJoin,
+                                Join::Bevel => sdk::AILineJoin_kAIBevelJoin,
+                                Join::Miter => sdk::AILineJoin_kAIMiterJoin,
+                            };
+                            stroke.miterLimit = *miter_limit;
+                            let dashes: Vec<f32> =
+                                dash.iter().take(6).map(|d| (d * scale) as f32).collect();
+                            stroke.dash.length = dashes.len() as i16;
+                            stroke.dash.array = [0.0; 6];
+                            stroke.dash.array[..dashes.len()].copy_from_slice(&dashes);
+                            stroke.dash.offset = (dash_offset * scale) as f32;
+                        },
+                        color[3],
+                    );
+                }
+                Command::Image { rect, image } => {
+                    self.add_image(*rect, image);
+                }
+                // Clipping isn't drawn yet: what's clipped shows whole.
+                Command::PushClip { .. } | Command::PopClip => {}
+            }
+        }
+    }
+
+    /// Adds pixels of what vectors can't draw, at `rect` in the view's points.
+    fn add_image(&mut self, rect: scriptographer_runtime::overlay::kurbo::Rect, image: &Image) {
+        if let Some(png) = encode(
+            image.width().into(),
+            image.height().into(),
+            &image.straight_rgba(),
+        ) {
+            self.drawn.push(Drawn::Png {
+                png,
+                rect: sdk::AIRect {
+                    left: rect.x0.round() as i32,
+                    top: rect.y0.round() as i32,
+                    right: rect.x1.round() as i32,
+                    bottom: rect.y1.round() as i32,
+                },
+            });
+        }
+    }
+
+    /// A new entry of `kind` in the dictionary, drawn after what's there.
+    fn new_entry(&mut self, kind: sdk::AIArtType) -> Option<sdk::AIArtHandle> {
+        let dictionary = self.dictionary()?;
+        let dictionary_suite = self.suites.dictionary;
+        let key = entry_key(&self.suites, self.drawn.len());
+        let mut art = std::ptr::null_mut();
+        if call!(dictionary_suite.NewArtEntry(dictionary, key, kind as i16)) != 0
+            || call!(dictionary_suite.GetArtEntry(dictionary, key, &mut art)) != 0
+            || art.is_null()
+        {
+            return None;
+        }
+        self.drawn.push(Drawn::Art(art));
+        Some(art)
+    }
+
+    /// Adds `path`, as a path or a compound path of its subpaths, styled by `style`, with the
+    /// opacity `alpha`. Each is an entry of the dictionary of its own, as Illustrator doesn't
+    /// draw art made inside other art there.
+    fn add_path(
+        &mut self,
+        path: &BezPath,
+        to_artwork: &impl Fn(Point) -> sdk::AIRealPoint,
+        style: impl Fn(&mut sdk::AIPathStyle),
+        alpha: f32,
+    ) {
+        let subpaths = subpaths(path, to_artwork);
+        if subpaths.is_empty() {
+            return;
+        }
+        let art_suite = self.suites.art;
+        let (top, paths) = if subpaths.len() == 1 {
+            let Some(art) = self.new_entry(sdk::AIArtType_kPathArt) else {
+                return;
+            };
+            (art, vec![art])
+        } else {
+            let Some(compound) = self.new_entry(sdk::AIArtType_kCompoundPathArt) else {
+                return;
+            };
+            let mut paths = Vec::new();
+            for _ in &subpaths {
+                let mut art = std::ptr::null_mut();
+                if call!(art_suite.NewArt(
+                    sdk::AIArtType_kPathArt as i16,
+                    sdk::AIPaintOrder_kPlaceInsideOnTop as i16,
+                    compound,
+                    &mut art
+                )) == 0
+                {
+                    paths.push(art);
+                }
+            }
+            (compound, paths)
+        };
+        let path_suite = self.suites.path;
+        for (art, (segments, closed)) in paths.iter().zip(&subpaths) {
+            let count = segments.len() as i16;
+            call!(path_suite.SetPathSegmentCount(*art, count));
+            call!(path_suite.SetPathSegments(*art, 0, count, segments.as_ptr()));
+            call!(path_suite.SetPathClosed(*art, *closed as _));
+        }
+        // Art outside the document draws only with an art style made for it:
+        let mut path_style = sdk::AIPathStyle::default();
+        let mut advanced = 0;
+        let style_suite = self.suites.path_style;
+        call!(style_suite.GetPathStyle(top, &mut path_style, &mut advanced));
+        style(&mut path_style);
+        let art_style_suite = self.suites.art_style;
+        let mut art_style = std::ptr::null_mut();
+        if call!(art_style_suite.NewStyle(
+            &mut path_style,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut art_style
+        )) != 0
+        {
+            return;
+        }
+        call!(art_style_suite.SetArtStyle(top, art_style));
+        if alpha < 1.0 {
+            let blend_suite = self.blend.suite;
+            call!(blend_suite.SetOpacity(top, f64::from(alpha)));
+        }
+    }
+
+    /// How many parts it shows, as their rectangles; for the control channel's tests.
     pub fn rects(&self) -> Vec<[i32; 4]> {
         if self
             .drawn_for
@@ -148,22 +396,12 @@ impl Overlay {
         {
             return Vec::new();
         }
-        self.drawn
-            .iter()
-            .map(|drawn| {
-                [
-                    drawn.rect.left,
-                    drawn.rect.top,
-                    drawn.rect.right,
-                    drawn.rect.bottom,
-                ]
-            })
-            .collect()
+        self.drawn.iter().map(|_| [0; 4]).collect()
     }
 
     /// Has Illustrator draw the overlay again, which it may do right away.
     pub fn invalidate(&self) {
-        let Some((_, view)) = self.drawn_for else {
+        let Some(view) = self.view() else {
             return;
         };
         let annotator_suite = self.annotator.suite;
@@ -176,7 +414,8 @@ impl Overlay {
         call!(annotator_suite.InvalAnnotationRect(std::ptr::null_mut(), &all));
     }
 
-    /// Draws what's shown, for Illustrator's draw message.
+    /// Draws what's shown, for Illustrator's draw message, through the view as it is now, so it
+    /// follows the view before the draw handlers draw for it again.
     pub fn draw(&self, message: &sdk::AIAnnotatorMessage) {
         // Never what was drawn for another document:
         if self
@@ -185,70 +424,193 @@ impl Overlay {
         {
             return;
         }
+        let Some(view) = self.view() else {
+            return;
+        };
         let drawer_suite = self.drawer.suite;
+        let [a, b, c, d, tx, ty] = view.matrix;
+        let mut port = None;
         for drawn in &self.drawn {
-            call!(drawer_suite.DrawPNGImageCenteredUnscaled(
-                message.drawer,
-                drawn.png.as_ptr(),
-                drawn.png.len() as u32,
-                &drawn.rect
-            ));
+            match drawn {
+                Drawn::Art(art) => {
+                    let port = *port.get_or_insert_with(|| {
+                        drawer_suite.GetAGMPort.map_or(std::ptr::null_mut(), |get| {
+                            // SAFETY: the drawer of this draw message.
+                            unsafe { get(message.drawer) }
+                        })
+                    });
+                    if port.is_null() {
+                        continue;
+                    }
+                    let mut data = sdk::AIDrawArtData {
+                        version: sdk::kAIDrawArtSuiteVersion as i16,
+                        // In colour, not as outlines:
+                        flags: sdk::AIDrawArtFlagsValue_kAIDrawArtPreviewMask as _,
+                        type_: sdk::AIDrawArtOutputTypeValue_kAIDrawArtAGMPortOutput as _,
+                        // The view's transform, which DrawArt takes with Illustrator's y up:
+                        matrix: sdk::AIRealMatrix { a, b, c, d, tx, ty },
+                        art: *art,
+                        destClipRect: sdk::AIRealRect {
+                            left: 0.0,
+                            top: 0.0,
+                            right: view.width,
+                            bottom: view.height,
+                        },
+                        greekThreshold: -1.0,
+                        ..Default::default()
+                    };
+                    data.output.port = sdk::AIDrawArtAGMPort {
+                        port,
+                        portBounds: sdk::AIRect {
+                            left: 0,
+                            top: 0,
+                            right: view.width as i32,
+                            bottom: view.height as i32,
+                        },
+                    };
+                    let options = sdk::AIColorConvertOptions {
+                        purpose: sdk::AIColorConvertOptions_Purpose_kForPreview,
+                    };
+                    let draw_suite = self.draw_art.suite;
+                    let error = call!(draw_suite.DrawArt(&mut data, &options));
+                    if error != 0 {
+                        crate::log::line(&format!(
+                            "Overlay: drawing failed: {}",
+                            crate::suites::error_name(error)
+                        ));
+                    }
+                }
+                Drawn::Png { png, rect } => {
+                    call!(drawer_suite.DrawPNGImageCenteredUnscaled(
+                        message.drawer,
+                        png.as_ptr(),
+                        png.len() as u32,
+                        rect
+                    ));
+                }
+            }
+        }
+        if let Some(mut port) = port.filter(|port| !port.is_null())
+            && let Some(release) = drawer_suite.ReleaseAGMPort
+        {
+            // SAFETY: the port GetAGMPort gave.
+            unsafe { release(&mut port) };
         }
     }
 }
 
-/// What the draw handlers drew, as a PNG, with where it goes in the view; none when they drew
-/// nothing.
-fn encode(view: View, pixels: &Pixels) -> Option<Drawn> {
-    if pixels.width() == 0 || pixels.height() == 0 {
-        return None;
-    }
-    // Whole points, so the image sits exactly where it was drawn and doesn't shift by a pixel as
-    // what's drawn changes:
-    let step = (view.pixel_ratio.round() as u32).max(1);
-    let (x, y) = (u32::from(pixels.origin.0), u32::from(pixels.origin.1));
-    let (left, top) = (x - x % step, y - y % step);
-    let right = (x + u32::from(pixels.width())).div_ceil(step) * step;
-    let bottom = (y + u32::from(pixels.height())).div_ceil(step) * step;
-    // Straight alpha, as PNGs have it:
-    let mut samples = Vec::with_capacity(((right - left) * (bottom - top) * 4) as usize);
-    for y in top..bottom {
-        for x in left..right {
-            let pixel = match (u16::try_from(x), u16::try_from(y)) {
-                (Ok(x), Ok(y)) => pixels.pixel(x, y),
-                _ => [0; 4],
-            };
-            let a = pixel[3];
-            let straight = |c: u8| {
-                if a == 0 {
-                    0
-                } else {
-                    ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
-                }
-            };
-            samples.extend([
-                straight(pixel[0]),
-                straight(pixel[1]),
-                straight(pixel[2]),
-                a,
-            ]);
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        self.clear();
+        if let Some((_, dictionary)) = self.dictionary.take() {
+            let dictionary_suite = self.suites.dictionary;
+            call!(dictionary_suite.Release(dictionary));
         }
     }
-    let mut png = Vec::new();
-    craft_png::write_8bit(
-        &mut png,
-        right - left,
-        bottom - top,
-        craft_png::Layout::Rgba,
-        &samples,
-    )
-    .ok()?;
-    let point = |pixel: u32| (pixel / step) as i32;
-    let rect = sdk::AIRect {
-        left: point(left),
-        top: point(top),
-        right: point(right),
-        bottom: point(bottom),
+}
+
+fn entry_key(suites: &Suites, index: usize) -> sdk::AIDictKey {
+    let name = std::ffi::CString::new(format!("overlay{index}")).unwrap_or_default();
+    let dictionary_suite = suites.dictionary;
+    dictionary_suite.Key.map_or(std::ptr::null_mut(), |key| {
+        // SAFETY: the suite's function, with a NUL-terminated name.
+        unsafe { key(name.as_ptr()) }
+    })
+}
+
+/// A colour of a recording, as Illustrator's RGB.
+fn rgb(color: &[f32; 4]) -> sdk::AIColor {
+    let mut ai = sdk::AIColor {
+        kind: sdk::AIColorTag_kThreeColor,
+        ..Default::default()
     };
-    Some(Drawn { png, rect })
+    ai.c.rgb = sdk::AIThreeColorStyle {
+        red: f64::from(color[0]),
+        green: f64::from(color[1]),
+        blue: f64::from(color[2]),
+    };
+    ai
+}
+
+/// The subpaths of `path` as Illustrator's segments, in artwork coordinates, each with whether
+/// it's closed.
+fn subpaths(
+    path: &BezPath,
+    to_artwork: &impl Fn(Point) -> sdk::AIRealPoint,
+) -> Vec<(Vec<sdk::AIPathSegment>, bool)> {
+    let corner = |p: sdk::AIRealPoint| sdk::AIPathSegment {
+        p,
+        in_: p,
+        out: p,
+        corner: 0,
+    };
+    let mut subpaths = Vec::new();
+    let mut segments: Vec<sdk::AIPathSegment> = Vec::new();
+    let mut finish = |segments: &mut Vec<sdk::AIPathSegment>, closed: bool| {
+        if closed && segments.len() > 1 {
+            // A last point on the first merges into it, with its handle:
+            let (first, last) = (segments[0], segments[segments.len() - 1]);
+            if (first.p.h - last.p.h).abs() < 1e-9 && (first.p.v - last.p.v).abs() < 1e-9 {
+                segments[0].in_ = last.in_;
+                segments.pop();
+            }
+        }
+        if !segments.is_empty() {
+            subpaths.push((std::mem::take(segments), closed));
+        }
+    };
+    for element in path.elements() {
+        match *element {
+            PathEl::MoveTo(p) => {
+                finish(&mut segments, false);
+                segments.push(corner(to_artwork(p)));
+            }
+            PathEl::LineTo(p) => segments.push(corner(to_artwork(p))),
+            PathEl::CurveTo(c1, c2, p) => {
+                if let Some(last) = segments.last_mut() {
+                    last.out = to_artwork(c1);
+                }
+                let mut segment = corner(to_artwork(p));
+                segment.in_ = to_artwork(c2);
+                segments.push(segment);
+            }
+            PathEl::QuadTo(c, p) => {
+                // Recordings convert quadratics; as a cubic, in case:
+                let start = segments.last().map(|s| s.p);
+                let (c, p) = (to_artwork(c), to_artwork(p));
+                if let Some(start) = start {
+                    let two_thirds = |a: sdk::AIRealPoint, b: sdk::AIRealPoint| sdk::AIRealPoint {
+                        h: a.h + (b.h - a.h) * 2.0 / 3.0,
+                        v: a.v + (b.v - a.v) * 2.0 / 3.0,
+                    };
+                    if let Some(last) = segments.last_mut() {
+                        last.out = two_thirds(start, c);
+                    }
+                    let mut segment = corner(p);
+                    segment.in_ = two_thirds(p, c);
+                    segments.push(segment);
+                }
+            }
+            PathEl::ClosePath => finish(&mut segments, true),
+        }
+    }
+    finish(&mut segments, false);
+    subpaths
+}
+
+/// Straight RGBA pixels as a PNG, uncompressed, as it's drawn once.
+fn encode(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut png = Vec::with_capacity(rgba.len() + 1024);
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::NoCompression);
+    encoder.set_filter(png::Filter::NoFilter);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(rgba).ok()?;
+    writer.finish().ok()?;
+    Some(png)
 }

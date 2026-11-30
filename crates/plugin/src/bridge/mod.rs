@@ -324,13 +324,18 @@ fn timestamp(suites: &Suites) -> Option<usize> {
 pub fn write_back(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<(), Error> {
     let changed = runtime.engine().with_call(|call| {
         let project = object(call, scope.handle(), "project")?;
+        // Without a document, the scope's project is none of the documents': nothing to write.
+        if !matches!(call.get(&project, "host")?, Value::Js(_)) {
+            return Ok(false);
+        }
         write::write_back(call, &project)
     })?;
     if changed {
         let host = runtime.host().borrow();
         if let Some(bridge) = host.bridge::<Bridge>() {
-            let document = bridge.suites.document;
-            call!(document.RedrawDocument());
+            // Drawn now: while a tool drags, Illustrator only draws the selection by itself.
+            let app_context = bridge.suites.app_context;
+            call!(app_context.SyncAndDraw());
         }
     }
     // What the project wrote is what it holds: it stays current.

@@ -233,6 +233,9 @@ pub fn has_deferred() -> bool {
 /// Has Illustrator draw the effects again that it asked for while a script ran.
 pub fn redraw_deferred(suites: &Suites) {
     let arts = DEFERRED.with_borrow_mut(std::mem::take);
+    if arts.is_empty() {
+        return;
+    }
     let art_suite = suites.art;
     for art in arts {
         // Unless the script removed it meanwhile:

@@ -3,7 +3,8 @@
 //! JSON lines on that port of 127.0.0.1, polled by a timer of its own, and answers each with a
 //! line of `{"result": …}` or `{"error": …}`. Its requests run as the panels' events do, outside
 //! Illustrator's messages, so what one changes is one undo step. Illustrator then can't come to
-//! the front, so tests don't take over the screen.
+//! the front, and hides again whenever a new document shows it, so tests don't take over the
+//! screen.
 //!
 //! Methods: `{"method": "run", "source": …}` runs PaperScript in the console and gives what it
 //! printed; `{"method": "tool", "event": …, "point": [x, y], "modifiers": […]}` gives the tool
@@ -17,9 +18,15 @@ use std::net::{TcpListener, TcpStream};
 use std::ptr::NonNull;
 
 use block2::RcBlock;
+use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDidUnhideNotification,
+};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes,
+    NSTimer,
+};
 
 use serde_json::{Value, json};
 
@@ -31,6 +38,8 @@ pub struct Control {
     listener: TcpListener,
     connections: Vec<Connection>,
     timer: Retained<NSTimer>,
+    /// Hides Illustrator again whenever it shows.
+    unhidden: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
 
 struct Connection {
@@ -42,6 +51,10 @@ struct Connection {
 impl Drop for Control {
     fn drop(&mut self) {
         self.timer.invalidate();
+        if let Some(unhidden) = &self.unhidden {
+            // SAFETY: the observer the default center gave `start()`.
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(unhidden.as_ref()) };
+        }
     }
 }
 
@@ -61,8 +74,25 @@ impl Control {
             .set_nonblocking(true)
             .map_err(|error| error.to_string())?;
         let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
-        NSApplication::sharedApplication(mtm)
-            .setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+        // Started hidden, as tests start it, it stays hidden and in the background:
+        let app = NSApplication::sharedApplication(mtm);
+        let is_hidden = app.isHidden();
+        if is_hidden {
+            app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+        }
+        let hide = RcBlock::new(move |_: NonNull<NSNotification>| {
+            NSApplication::sharedApplication(mtm).hide(None);
+        });
+        // SAFETY: AppKit's notification name; the block only hides the application, on the main
+        // thread that posts it.
+        let unhidden = is_hidden.then(|| unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidUnhideNotification),
+                None,
+                None,
+                &hide,
+            )
+        });
         let block =
             RcBlock::new(move |_: NonNull<NSTimer>| crate::guarded("the control channel", poll));
         // SAFETY: the block only calls `poll`; the timer stays with this struct, which stops it.
@@ -75,6 +105,7 @@ impl Control {
             listener,
             connections: Vec::new(),
             timer,
+            unhidden,
         }))
     }
 

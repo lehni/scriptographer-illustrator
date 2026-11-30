@@ -18,7 +18,7 @@ use egui::{CursorIcon, Sense, vec2};
 use crate::effects::Registry;
 use crate::overlay::Overlay;
 use crate::script::Script;
-use crate::suites::{AppContext, Suites};
+use crate::suites::{AppContext, Suites, call};
 use crate::theme::Tokens;
 use crate::widgets;
 
@@ -309,14 +309,17 @@ impl Console {
         };
         let mut drawn = Vec::new();
         for script in &mut self.scripts {
-            match script.draw_overlay(view) {
-                Ok(pixels) => drawn.extend(pixels),
+            match script.record_overlay(view) {
+                Ok(recording) => drawn.extend(recording),
                 Err(error) => self.lines.push(Line::Error(error.to_string())),
             }
         }
         let changed = overlay.borrow_mut().set(view, drawn);
         if changed {
             overlay.borrow().invalidate();
+            // Drawn now, as Illustrator doesn't draw by itself while a tool drags:
+            let app_context = self.suites.app_context;
+            call!(app_context.SyncAndDraw());
         }
     }
 

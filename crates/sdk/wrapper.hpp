@@ -33,6 +33,8 @@
 #include "AIArtStyleParser.h"
 #include "AIAnnotator.h"
 #include "AIAnnotatorDrawer.h"
+#include "AIDrawArt.h"
+#include "AIMask.h"
 #include "AIDocumentView.h"
 #include "AITextFrame.h"
 #include "AIATEPaint.h"

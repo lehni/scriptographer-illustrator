@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use illustrator_sdk as sdk;
-use scriptographer_runtime::overlay::{Overlay as Pixels, View};
+use scriptographer_runtime::overlay::{Recording, View};
 use scriptographer_runtime::{
     Engine, Error, PaletteEvent, Runtime, Scope, Setup, V8, Value, call_bundle, method, object,
     truthy,
@@ -167,7 +167,7 @@ impl Script {
     }
 
     /// What its items' draw handlers draw for `view`.
-    pub fn draw_overlay(&mut self, view: View) -> Result<Option<Pixels>, Error> {
+    pub fn record_overlay(&mut self, view: View) -> Result<Option<Recording>, Error> {
         // The current document's project, which may not be the one the script last worked on:
         bridge::follow_document(&mut self.runtime, &self.scope)?;
         let scope = self.scope.handle().clone();
@@ -175,7 +175,7 @@ impl Script {
             .runtime
             .engine()
             .with_call(|call| object(call, &scope, "project"))?;
-        self.runtime.draw_overlay(&project, view)
+        self.runtime.record_overlay(&project, view)
     }
 
     pub fn has_tool(&mut self) -> bool {

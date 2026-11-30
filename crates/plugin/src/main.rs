@@ -447,6 +447,9 @@ fn give_effects() {
         .filter_map(|(art, effects)| effects::set_art_effects(&suites, art, &effects).err())
         .collect();
     effects::redraw_deferred(&suites);
+    // Drawn now: while a tool drags, Illustrator only draws the selection by itself.
+    let app_context = suites.app_context;
+    call!(app_context.SyncAndDraw());
     if let Ok(mut console) = console.try_borrow_mut() {
         for error in failed {
             console.report(error);
@@ -537,21 +540,19 @@ fn live_effect(selector: &CStr, message: *mut c_void) -> Result<(), sdk::ASErr> 
 /// Draws what the scripts' draw handlers drew, drawn again first when the view changed and no
 /// script runs; while one does, what they last drew shows.
 fn draw_overlay(message: &sdk::AIAnnotatorMessage) {
-    let Some((overlay, console)) = PLUGIN.with_borrow(|state| {
-        let plugin = state.as_ref()?;
-        Some((plugin.overlay.clone()?, plugin.console.clone()))
-    }) else {
+    let Some(overlay) =
+        PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.overlay.clone()))
+    else {
         return;
     };
+    // What's drawn follows the view right away; the draw handlers draw for it again on the next
+    // tick, as making art inside Illustrator's drawing isn't allowed.
     let stale = overlay
         .borrow()
         .view()
         .is_some_and(|view| !overlay.borrow().is_drawn_for(&view));
-    if stale
-        && let Some(console) = console
-        && let Ok(mut console) = console.try_borrow_mut()
-    {
-        console.redraw_overlay();
+    if stale {
+        OVERLAY_STALE.set(true);
     }
     if let Ok(overlay) = overlay.try_borrow() {
         overlay.draw(message);
@@ -588,8 +589,23 @@ fn start_ticker(
     Some(timer)
 }
 
-/// Each tick: the scripts' timers that are due.
+thread_local! {
+    /// The view changed since the scripts' draw handlers last drew for it.
+    static OVERLAY_STALE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Each tick: the overlay drawn again for a changed view, and the scripts' timers that are due.
 fn tick() {
+    if OVERLAY_STALE.replace(false) {
+        let console =
+            PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));
+        if let Some(console) = console
+            && let Ok(mut console) = console.try_borrow_mut()
+        {
+            let _context = console.context();
+            console.redraw_overlay();
+        }
+    }
     // The effects Illustrator asked for while the console was busy:
     if effects::has_deferred() {
         give_effects();
