@@ -13,9 +13,10 @@ pub struct Overlay {
     annotator: OptionalSuite<sdk::AIAnnotatorSuite>,
     drawer: OptionalSuite<sdk::AIAnnotatorDrawerSuite>,
     view: OptionalSuite<sdk::AIDocumentViewSuite>,
-    /// The view the scripts' draw handlers last drew for, and what each drew, as a PNG of the part
-    /// of the view it drew in.
-    drawn_for: Option<View>,
+    document: &'static sdk::AIDocumentSuite,
+    /// The document and the view the scripts' draw handlers last drew for, and what each drew, as
+    /// a PNG of the part of the view it drew in.
+    drawn_for: Option<(sdk::AIDocumentHandle, View)>,
     drawn: Vec<Drawn>,
 }
 
@@ -56,6 +57,7 @@ impl Overlay {
             annotator,
             drawer,
             view,
+            document: suites.document,
             drawn_for: None,
             drawn: Vec::new(),
         })
@@ -113,16 +115,23 @@ impl Overlay {
         })
     }
 
-    /// Whether what's shown was drawn for `view`.
+    /// Whether what's shown was drawn for `view` of the current document.
     pub fn is_drawn_for(&self, view: &View) -> bool {
-        self.drawn_for.as_ref() == Some(view)
+        self.drawn_for == Some((self.current_document(), *view))
+    }
+
+    fn current_document(&self) -> sdk::AIDocumentHandle {
+        let document_suite = self.document;
+        let mut document = std::ptr::null_mut();
+        call!(document_suite.GetDocument(&mut document));
+        document
     }
 
     /// Keeps `pixels`, what the scripts' draw handlers drew for `view`. Returns whether what shows
     /// changed, for [`Overlay::invalidate`].
     pub fn set(&mut self, view: View, pixels: Vec<Pixels>) -> bool {
         let had = !self.drawn.is_empty();
-        self.drawn_for = Some(view);
+        self.drawn_for = Some((self.current_document(), view));
         self.drawn = pixels
             .iter()
             .filter_map(|pixels| encode(view, pixels))
@@ -132,7 +141,7 @@ impl Overlay {
 
     /// Has Illustrator draw the overlay again, which it may do right away.
     pub fn invalidate(&self) {
-        let Some(view) = self.drawn_for else {
+        let Some((_, view)) = self.drawn_for else {
             return;
         };
         let annotator_suite = self.annotator.suite;
@@ -147,6 +156,13 @@ impl Overlay {
 
     /// Draws what's shown, for Illustrator's draw message.
     pub fn draw(&self, message: &sdk::AIAnnotatorMessage) {
+        // Never what was drawn for another document:
+        if self
+            .drawn_for
+            .is_none_or(|(document, _)| document != self.current_document())
+        {
+            return;
+        }
         let drawer_suite = self.drawer.suite;
         for drawn in &self.drawn {
             call!(drawer_suite.DrawPNGImageCenteredUnscaled(

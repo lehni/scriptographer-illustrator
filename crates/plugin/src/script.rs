@@ -74,19 +74,16 @@ impl Script {
     /// Sends `event` to the script's tool, at `time` in seconds.
     pub fn tool_event(&mut self, event: ToolEvent, time: f64, log: &mut Vec<Line>) {
         let result = match event {
+            // The user may have changed the document meanwhile, with other tools or in another
+            // document:
             ToolEvent::Mouse(kind, point, modifiers) => {
-                // The user may have changed the document since the last drag:
-                let refreshed = if kind == scriptographer_runtime::MouseEvent::Down {
-                    bridge::refresh(&mut self.runtime, &self.scope)
-                } else {
-                    Ok(())
-                };
-                refreshed.and_then(|()| {
+                bridge::refresh(&mut self.runtime, &self.scope).and_then(|()| {
                     self.runtime
                         .mouse_event(&self.scope, kind, point, modifiers, time)
                 })
             }
-            ToolEvent::Activate(active) => self.runtime.activate_tool(&self.scope, active),
+            ToolEvent::Activate(active) => bridge::refresh(&mut self.runtime, &self.scope)
+                .and_then(|()| self.runtime.activate_tool(&self.scope, active)),
             ToolEvent::Key(key) => self.runtime.key_event(
                 &self.scope,
                 key.down,
@@ -155,6 +152,8 @@ impl Script {
 
     /// What its items' draw handlers draw for `view`.
     pub fn draw_overlay(&mut self, view: View) -> Result<Option<Pixels>, Error> {
+        // The current document's project, which may not be the one the script last worked on:
+        bridge::refresh(&mut self.runtime, &self.scope)?;
         let scope = self.scope.handle().clone();
         let project = self
             .runtime
