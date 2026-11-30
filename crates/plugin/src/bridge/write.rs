@@ -103,6 +103,8 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
         }
         _ => {}
     }
+    // Its name, visibility and the like, which no other change of it may write:
+    write_attributes(call, item, art)?;
     Ok(Some(art))
 }
 
