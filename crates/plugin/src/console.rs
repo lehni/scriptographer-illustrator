@@ -3,7 +3,11 @@
 
 use std::time::Instant;
 
-use scriptographer_runtime::{Engine, Error, Modifiers, MouseEvent, Runtime, Scope, V8};
+use illustrator_sdk as sdk;
+use scriptographer_runtime::{
+    Engine, Error, Modifiers, MouseEvent, Runtime, Scope, V8, Value, call_bundle, object,
+};
+use serde_json::Value as Json;
 
 use crate::bridge;
 use crate::suites::Suites;
@@ -38,10 +42,10 @@ enum Line {
 }
 
 impl Console {
-    pub fn new(suites: Suites) -> Result<Self, Error> {
+    pub fn new(suites: Suites, plugin: sdk::SPPluginRef) -> Result<Self, Error> {
         let mut runtime = Runtime::<V8>::new()?;
         let scope = runtime.create_scope(1000.0, 1000.0)?;
-        bridge::install(&mut runtime, suites)?;
+        bridge::install(&mut runtime, suites, plugin)?;
         Ok(Self {
             runtime,
             scope,
@@ -56,10 +60,23 @@ impl Console {
     fn run(&mut self) {
         // The input stays, to run again or change.
         let source = self.input.clone();
-        self.lines.push(Line::Input(source.clone()));
+        self.run_source(&source);
+    }
+
+    /// Runs `source` as the console runs its input: what it printed and how it failed, as shown.
+    pub fn run_source(&mut self, source: &str) -> Vec<String> {
+        let start = self.lines.len();
+        self.lines.push(Line::Input(source.to_owned()));
         let result = bridge::refresh(&mut self.runtime, &self.scope)
-            .and_then(|()| self.runtime.execute(&self.scope, &source));
+            .and_then(|()| self.runtime.execute(&self.scope, source));
         self.finish(result);
+        self.lines[start + 1..]
+            .iter()
+            .map(|line| match line {
+                Line::Input(text) | Line::Output(text) => text.clone(),
+                Line::Error(text) => format!("Error: {text}"),
+            })
+            .collect()
     }
 
     /// Sends `event` to the script the console last ran, when it made a tool, and writes what it
@@ -85,6 +102,52 @@ impl Console {
             ToolEvent::Activate(active) => self.runtime.activate_tool(&self.scope, active),
         };
         self.finish(result);
+    }
+
+    /// The type and default parameters of the live effect `handle`, while a script defines it.
+    pub fn effect(&self, handle: sdk::AILiveEffectHandle) -> Option<(String, Json)> {
+        bridge::with(&self.runtime, |bridge| bridge.effects.effect(handle)).flatten()
+    }
+
+    /// What the effect `kind` draws of `art` with `parameters` (JSON): Paper.js JSON.
+    pub fn apply_effect(
+        &mut self,
+        kind: &str,
+        parameters: &str,
+        art: &Json,
+    ) -> Result<Json, Error> {
+        bridge::refresh(&mut self.runtime, &self.scope)?;
+        let global = self.runtime.engine().global()?;
+        let scope = self.scope.handle().clone();
+        let output = self.runtime.engine().with_call(|call| {
+            let json = object(call, &global, "JSON")?;
+            let parse = object(call, &json, "parse")?;
+            let parameters = call.call(
+                &parse,
+                &Value::Js(json),
+                &[Value::String(parameters.into())],
+            )?;
+            let args = [
+                Value::Js(scope),
+                Value::String(kind.into()),
+                parameters,
+                Value::String(art.to_string()),
+                Value::Null,
+            ];
+            call_bundle(call, "applyEffect", &args)
+        });
+        self.lines
+            .extend(self.runtime.take_output().into_iter().map(Line::Output));
+        match output? {
+            Value::String(output) => serde_json::from_str(&output)
+                .map_err(|error| Error::Script(format!("the effect's art: {error}"))),
+            _ => Err(Error::Script("the effect drew nothing".into())),
+        }
+    }
+
+    /// Shows `error`, which happened outside a run.
+    pub fn report(&mut self, error: Error) {
+        self.lines.push(Line::Error(error.to_string()));
     }
 
     /// Shows what the script printed and how it failed, after writing what it changed back,

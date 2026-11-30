@@ -3,8 +3,8 @@
 //! once a script ran. Adapted from VectorCraft's bridge (MIT/Apache-2.0).
 
 mod keys;
-mod read;
-mod write;
+pub mod read;
+pub mod write;
 
 use illustrator_sdk as sdk;
 use scriptographer_runtime::{
@@ -18,7 +18,10 @@ type Handle = <V8 as Engine>::Handle;
 
 /// The bridge's state, in the runtime's bridge slot, where the host functions find it.
 pub struct Bridge {
-    suites: Suites,
+    pub suites: Suites,
+    pub plugin: sdk::SPPluginRef,
+    /// The effects the scripts define, as Illustrator's live effects.
+    pub effects: crate::effects::Registry,
     keys: Keys,
     /// The host functions every project's host has.
     host: Option<Handle>,
@@ -26,8 +29,12 @@ pub struct Bridge {
     timestamp: Option<usize>,
 }
 
-/// Gives `runtime` the bridge.
-pub fn install(runtime: &mut Runtime<V8>, suites: Suites) -> Result<(), Error> {
+/// Gives `runtime` the bridge, and its scripts' effects Illustrator's live effects.
+pub fn install(
+    runtime: &mut Runtime<V8>,
+    suites: Suites,
+    plugin: sdk::SPPluginRef,
+) -> Result<(), Error> {
     let functions: [(&str, scriptographer_runtime::HostFunction<Handle>); 6] = [
         ("getChildren", get_children),
         ("getContent", get_content),
@@ -54,11 +61,20 @@ pub fn install(runtime: &mut Runtime<V8>, suites: Suites) -> Result<(), Error> {
     })?;
     runtime.host().borrow_mut().set_bridge(Bridge {
         suites,
+        plugin,
+        effects: crate::effects::Registry::default(),
         keys: Keys::new(suites),
         host: Some(host),
         timestamp: None,
     });
-    Ok(())
+    let natives = crate::effects::natives(runtime.engine())?;
+    runtime.add_natives("effects", natives)?;
+    // Effect.add() and remove() define and forget them through the natives:
+    let paper = runtime.paper().clone();
+    runtime.engine().with_call(|call| {
+        let effect = object(call, &paper, "Effect")?;
+        scriptographer_runtime::call_bundle(call, "watchEffects", &[Value::Js(effect)]).map(|_| ())
+    })
 }
 
 /// Makes `scope`'s project read the document as it is now: a new project over it when the
@@ -131,7 +147,7 @@ fn no_bridge() -> Error {
 }
 
 /// Runs `f` with the bridge, as the host functions are called.
-fn with_bridge<R>(
+pub(crate) fn with_bridge<R>(
     call: &mut dyn Call<Handle>,
     f: impl FnOnce(&mut Bridge) -> R,
 ) -> Result<R, Error> {
@@ -235,8 +251,17 @@ fn get_ancestor_keys(
     _this: &Value<Handle>,
     args: &[Value<Handle>],
 ) -> Result<Value<Handle>, Error> {
-    let art = art_arg(call, args, "getAncestorKeys")?
-        .ok_or_else(|| Error::Script("getAncestorKeys: no key".into()))?;
+    // `null` for a key the document has no art of, as the host interface allows:
+    let art = match args.first() {
+        Some(Value::Number(key)) => {
+            let key = *key;
+            with_bridge(call, |bridge| bridge.keys.art(key))?
+        }
+        _ => None,
+    };
+    let Some(art) = art else {
+        return Ok(Value::Null);
+    };
     let keys = with_bridge(call, |bridge| {
         read::ancestors(&bridge.suites, art)?
             .into_iter()
@@ -264,4 +289,10 @@ fn get_definition_keys(
     _args: &[Value<Handle>],
 ) -> Result<Value<Handle>, Error> {
     Ok(Value::Js(call.new_array(&[])?))
+}
+
+/// Runs `f` with `runtime`'s bridge, if it has one.
+pub fn with<R>(runtime: &Runtime<V8>, f: impl FnOnce(&mut Bridge) -> R) -> Option<R> {
+    let mut host = runtime.host().borrow_mut();
+    host.bridge_mut::<Bridge>().map(f)
 }

@@ -227,35 +227,8 @@ fn write_path(
     with_style: bool,
 ) -> Result<(), Error> {
     let json = export(call, item)?;
-    let props = &json[1];
-    let segments = props["segments"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let segments: Vec<sdk::AIPathSegment> = segments.iter().filter_map(segment).collect();
-    let closed = props["closed"].as_bool().unwrap_or(false);
     with_bridge(call, |bridge| {
-        let path_suite = bridge.suites.path;
-        let count = i16::try_from(segments.len())
-            .map_err(|_| Error::Script("the path has too many segments".into()))?;
-        sdk_result(
-            call!(path_suite.SetPathSegmentCount(art, count)),
-            "writing segments",
-        )?;
-        if count > 0 {
-            sdk_result(
-                call!(path_suite.SetPathSegments(art, 0, count, segments.as_ptr())),
-                "writing segments",
-            )?;
-        }
-        sdk_result(
-            call!(path_suite.SetPathClosed(art, closed as _)),
-            "closing a path",
-        )?;
-        if with_style {
-            write_style(&bridge.suites, art, props)?;
-        }
-        Ok(())
+        write_path_props(&bridge.suites, art, &json[1], with_style)
     })?
 }
 
@@ -267,13 +240,94 @@ fn write_compound_style(
 ) -> Result<(), Error> {
     let json = export(call, item)?;
     with_bridge(call, |bridge| {
-        let paths = super::read::children(&bridge.suites, art)
-            .map_err(|error| sdk_error(error, "reading a compound path"))?;
-        for path in paths {
-            write_style(&bridge.suites, path, &json[1])?;
-        }
-        Ok(())
+        write_compound_props(&bridge.suites, art, &json[1])
     })?
+}
+
+/// Writes the segments of a path's Paper.js `props` to `art`, and its paint when `with_style`.
+fn write_path_props(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+    props: &Json,
+    with_style: bool,
+) -> Result<(), Error> {
+    let path_suite = suites.path;
+    let segments = props["segments"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let segments: Vec<sdk::AIPathSegment> = segments.iter().filter_map(segment).collect();
+    let count = i16::try_from(segments.len())
+        .map_err(|_| Error::Script("the path has too many segments".into()))?;
+    sdk_result(
+        call!(path_suite.SetPathSegmentCount(art, count)),
+        "writing segments",
+    )?;
+    if count > 0 {
+        sdk_result(
+            call!(path_suite.SetPathSegments(art, 0, count, segments.as_ptr())),
+            "writing segments",
+        )?;
+    }
+    let closed = props["closed"].as_bool().unwrap_or(false);
+    sdk_result(
+        call!(path_suite.SetPathClosed(art, closed as _)),
+        "closing a path",
+    )?;
+    if with_style {
+        write_style(suites, art, props)?;
+    }
+    Ok(())
+}
+
+/// Writes the paint of a compound path's Paper.js `props` to the paths of its `art`.
+fn write_compound_props(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(), Error> {
+    let paths = super::read::children(suites, art)
+        .map_err(|error| sdk_error(error, "reading a compound path"))?;
+    for path in paths {
+        write_style(suites, path, props)?;
+    }
+    Ok(())
+}
+
+/// New art from Paper.js JSON (a path, a compound path, or a group of them), placed by `order`
+/// and `prep` as `NewArt` places it: what a live effect drew.
+pub fn build(
+    suites: &Suites,
+    json: &Json,
+    order: i16,
+    prep: sdk::AIArtHandle,
+) -> Result<sdk::AIArtHandle, Error> {
+    let class = json.get(0).and_then(Json::as_str).unwrap_or_default();
+    let props = json.get(1).unwrap_or(&Json::Null);
+    let kind = match class {
+        "Path" => "Path",
+        "CompoundPath" => "CompoundPath",
+        "Group" | "Layer" => "Group",
+        _ => {
+            return Err(Error::Type(format!(
+                "an effect's art is a path, a compound path or a group, not {class:?}"
+            )));
+        }
+    };
+    let art = new_art(suites, kind, order, prep)?;
+    if kind == "Path" {
+        write_path_props(suites, art, props, true)?;
+    } else {
+        // Bottom first, each on top of the ones before it:
+        for child in props["children"].as_array().into_iter().flatten() {
+            build(
+                suites,
+                child,
+                sdk::AIPaintOrder_kPlaceInsideOnTop as i16,
+                art,
+            )?;
+        }
+        if kind == "CompoundPath" {
+            write_compound_props(suites, art, props)?;
+        }
+    }
+    Ok(art)
 }
 
 /// A segment as Paper.js writes it: a point, or `[point, handleIn, handleOut]` with handles

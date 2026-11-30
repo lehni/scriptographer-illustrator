@@ -45,10 +45,12 @@ pub struct Suites {
     pub layer: &'static sdk::AILayerSuite,
     pub undo: &'static sdk::AIUndoSuite,
     pub tool: &'static sdk::AIToolSuite,
+    pub live_effect: &'static sdk::AILiveEffectSuite,
+    pub dictionary: &'static sdk::AIDictionarySuite,
 }
 
 /// The name and version of each suite, as `Suites` holds them, to acquire and release them.
-const SUITES: [(&CStr, u32); 15] = [
+const SUITES: [(&CStr, u32); 17] = [
     (sdk::kSPAccessSuite, sdk::kSPAccessSuiteVersion),
     (sdk::kAINotifierSuite, sdk::kAINotifierSuiteVersion),
     (
@@ -70,6 +72,8 @@ const SUITES: [(&CStr, u32); 15] = [
     (sdk::kAILayerSuite, sdk::kAILayerSuiteVersion),
     (sdk::kAIUndoSuite, sdk::kAIUndoSuiteVersion),
     (sdk::kAIToolSuite, sdk::kAIToolSuiteVersion),
+    (sdk::kAILiveEffectSuite, sdk::kAILiveEffectSuiteVersion),
+    (sdk::kAIDictionarySuite, sdk::kAIDictionarySuiteVersion),
 ];
 
 impl Suites {
@@ -107,6 +111,8 @@ impl Suites {
                 layer: &*pointers[12].cast(),
                 undo: &*pointers[13].cast(),
                 tool: &*pointers[14].cast(),
+                live_effect: &*pointers[15].cast(),
+                dictionary: &*pointers[16].cast(),
             })
         }
     }

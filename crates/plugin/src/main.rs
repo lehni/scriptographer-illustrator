@@ -4,6 +4,7 @@
 
 mod bridge;
 mod console;
+mod effects;
 mod egui_view;
 mod log;
 mod panel;
@@ -54,14 +55,8 @@ pub unsafe extern "C" fn PluginMain(
     message: *mut c_void,
 ) -> sdk::ASErr {
     // SAFETY: as Illustrator promises (see above).
-    let (caller, selector, data) = unsafe {
-        (
-            CStr::from_ptr(caller),
-            CStr::from_ptr(selector),
-            &*message.cast::<sdk::SPMessageData>(),
-        )
-    };
-    let result = std::panic::catch_unwind(|| handle(caller, selector, data));
+    let (caller, selector) = unsafe { (CStr::from_ptr(caller), CStr::from_ptr(selector)) };
+    let result = std::panic::catch_unwind(|| handle(caller, selector, message));
     match result {
         Ok(Ok(())) => 0,
         Ok(Err(error)) => {
@@ -78,7 +73,19 @@ pub unsafe extern "C" fn PluginMain(
     }
 }
 
-fn handle(caller: &CStr, selector: &CStr, data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
+fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sdk::ASErr> {
+    // Messages the plug-in changes, before any reference to them is made:
+    if caller == sdk::kCallerAILiveEffect {
+        return live_effect(selector, message);
+    }
+    if caller == sdk::kCallerAIScriptMessage {
+        // SAFETY: script messages come with a script message, whose output the plug-in sets.
+        return script_message(selector, unsafe {
+            &mut *message.cast::<sdk::AIScriptMessage>()
+        });
+    }
+    // SAFETY: every message starts with its data.
+    let data = unsafe { &*message.cast::<sdk::SPMessageData>() };
     if caller == sdk::kSPInterfaceCaller {
         if selector == sdk::kSPInterfaceStartupSelector {
             return startup(data);
@@ -205,7 +212,7 @@ fn create_panel() -> Result<(), sdk::ASErr> {
             return Ok(());
         };
         let (suites, plugin) = (*suites, *plugin);
-        let made = Console::new(suites).map(|made| Rc::new(RefCell::new(made)));
+        let made = Console::new(suites, plugin).map(|made| Rc::new(RefCell::new(made)));
         let shown = made
             .as_ref()
             .map(Rc::clone)
@@ -227,6 +234,71 @@ fn create_panel() -> Result<(), sdk::ASErr> {
         log::line("Panel created");
         Ok(())
     })
+}
+
+/// Scripts' messages to the plug-in (ExtendScript's `app.sendScriptMessage("Scriptographer",
+/// selector, input)`): `run` runs the input in the console and answers with what it printed.
+fn script_message(selector: &CStr, message: &mut sdk::AIScriptMessage) -> Result<(), sdk::ASErr> {
+    let Some((suites, console)) = PLUGIN.with_borrow(|state| {
+        state
+            .as_ref()
+            .and_then(|plugin| Some((plugin.suites, plugin.console.clone()?)))
+    }) else {
+        return Ok(());
+    };
+    if selector != c"run" {
+        return Err(sdk::kSPBadParameterError);
+    }
+    let source = unicode::text(suites.unicode_string, &message.inParam);
+    let output = match console.try_borrow_mut() {
+        Ok(mut console) => console.run_source(&source).join("\n"),
+        Err(_) => "Error: the console is busy".to_owned(),
+    };
+    unicode::assign(suites.unicode_string, &mut message.outParam, &output);
+    PLUGIN.with_borrow(|state| {
+        if let Some(Plugin {
+            panel: Some(panel), ..
+        }) = state
+        {
+            panel.repaint();
+        }
+    });
+    Ok(())
+}
+
+/// Illustrator's messages to the live effects the console's scripts define.
+fn live_effect(selector: &CStr, message: *mut c_void) -> Result<(), sdk::ASErr> {
+    let Some((suites, console)) = PLUGIN.with_borrow(|state| {
+        state
+            .as_ref()
+            .and_then(|plugin| Some((plugin.suites, plugin.console.clone()?)))
+    }) else {
+        return Ok(());
+    };
+    // A script that changes the document may make Illustrator ask for an effect's art: the effect
+    // then keeps its art until it's asked again.
+    let Ok(mut console) = console.try_borrow_mut() else {
+        return Ok(());
+    };
+    if selector == sdk::kSelectorAIEditLiveEffectParameters {
+        // SAFETY: this selector comes with an edit message.
+        let message = unsafe { &*message.cast::<sdk::AILiveEffectEditParamMessage>() };
+        effects::edit_parameters(&console, &suites, message)?;
+    } else if selector == sdk::kSelectorAIGoLiveEffect {
+        // SAFETY: this selector comes with a Go message, whose art the plug-in may replace.
+        let message = unsafe { &mut *message.cast::<sdk::AILiveEffectGoMessage>() };
+        effects::go(&mut console, &suites, message)?;
+    }
+    drop(console);
+    PLUGIN.with_borrow(|state| {
+        if let Some(Plugin {
+            panel: Some(panel), ..
+        }) = state
+        {
+            panel.repaint();
+        }
+    });
+    Ok(())
 }
 
 /// Sends a tool message to the console's script, then shows what it printed.

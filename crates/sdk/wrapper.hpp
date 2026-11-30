@@ -23,3 +23,6 @@
 #include "AICountedObject.h"
 #include "AITool.h"
 #include "AIEvent.h"
+#include "AILiveEffect.h"
+#include "AIDictionary.h"
+#include "AIScriptMessage.h"

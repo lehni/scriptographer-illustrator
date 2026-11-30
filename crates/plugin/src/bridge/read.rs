@@ -186,6 +186,22 @@ pub fn content(suites: &Suites, art: sdk::AIArtHandle) -> Result<Json, sdk::ASEr
     })
 }
 
+/// `art` and what's in it as Paper.js JSON, as `importJSON()` reads it: groups with their
+/// children; `None` for art Paper.js has no class for.
+pub fn tree(suites: &Suites, art: sdk::AIArtHandle) -> Result<Option<Json>, sdk::ASErr> {
+    Ok(match kind(suites, art)? {
+        LAYER | GROUP => {
+            let children = children(suites, art)?
+                .into_iter()
+                .filter_map(|child| tree(suites, child).transpose())
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(json!(["Group", { "children": children }]))
+        }
+        PATH | COMPOUND_PATH => Some(content(suites, art)?),
+        _ => None,
+    })
+}
+
 /// A path's segments, as Paper.js writes them (handles relative), and whether it's closed.
 fn path_geometry(suites: &Suites, art: sdk::AIArtHandle) -> Result<Map<String, Json>, sdk::ASErr> {
     let path_suite = suites.path;

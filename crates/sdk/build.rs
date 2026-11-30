@@ -47,7 +47,7 @@ fn generate(api: &Path, out: &Path) -> Result<(), String> {
         .allowlist_var("k(SP|AI|CallerAI|SelectorAI)\\w*")
         .allowlist_var("k\\w*MenuGroup")
         .allowlist_type("AIArtType")
-        .allowlist_type("AIArtUserAttr|AIArtBoundsOptions|AIEventModifersValue")
+        .allowlist_type("AIArtUserAttr|AIArtBoundsOptions|AIEventModifersValue|AIStyleFilterPreferredInputArtType|AIStyleFilterFlags")
         .allowlist_var("kNoTool|kToolWants\\w*")
         .allowlist_var("CONSTANT_k\\w*")
         .parse_callbacks(Box::new(Constants))
@@ -100,7 +100,11 @@ fn constants_header(api: &Path) -> Result<String, String> {
                 }
                 if value.len() == 6 && value.starts_with('\'') && value.ends_with('\'') {
                     codes.insert(name.to_owned());
-                } else if name.contains("Version") && value.parse::<u32>().is_err() {
+                } else if name
+                    .trim_end_matches(|c: char| c.is_ascii_digit())
+                    .ends_with("Version")
+                    && value.parse::<u32>().is_err()
+                {
                     // Plain numbers bindgen reads itself.
                     versions.insert(name.to_owned());
                 }
