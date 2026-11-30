@@ -26,6 +26,8 @@ pub struct Overlay {
     /// The document and the view the scripts' draw handlers last drew for, and what they drew.
     drawn_for: Option<(sdk::AIDocumentHandle, View)>,
     drawn: Vec<Drawn>,
+    /// Whether it shows the outlines of what effects draw during a drag.
+    has_previews: bool,
 }
 
 /// A part of what the draw handlers drew: art in the dictionary, in artwork coordinates, or an
@@ -79,6 +81,7 @@ impl Overlay {
             dictionary: None,
             drawn_for: None,
             drawn: Vec::new(),
+            has_previews: false,
         })
     }
 
@@ -148,14 +151,41 @@ impl Overlay {
 
     /// Keeps what the scripts' draw handlers recorded for `view`, as art of its own. Returns
     /// whether what shows changed, for [`Overlay::invalidate`].
-    pub fn set(&mut self, view: View, recordings: Vec<Recording>) -> bool {
+    pub fn set(&mut self, view: View, recordings: Vec<Recording>, previews: &[BezPath]) -> bool {
         let had = !self.drawn.is_empty();
         self.clear();
         self.drawn_for = Some((self.current_document(), view));
         for recording in recordings {
             self.add_recording(&recording);
         }
+        self.has_previews = !previews.is_empty();
+        self.add_previews(view, previews);
         had || !self.drawn.is_empty()
+    }
+
+    pub fn has_previews(&self) -> bool {
+        self.has_previews
+    }
+
+    /// The outlines of effects' art, in Paper.js's coordinates, thin and in the selection's blue.
+    fn add_previews(&mut self, view: View, paths: &[BezPath]) {
+        let [a, b, c, d, ..] = view.matrix;
+        let width = 1.0 / (a * d - b * c).abs().sqrt();
+        // Paper.js's y is Illustrator's, negated:
+        let to_artwork = |p: Point| sdk::AIRealPoint { h: p.x, v: -p.y };
+        for path in paths {
+            self.add_path(
+                path,
+                &to_artwork,
+                |style| {
+                    style.fillPaint = 0;
+                    style.strokePaint = 1;
+                    style.stroke.color = rgb(&[79.0 / 255.0, 128.0 / 255.0, 1.0, 1.0]);
+                    style.stroke.width = width;
+                },
+                1.0,
+            );
+        }
     }
 
     /// Lets go of the art it drew, and of its dictionary when the document isn't its own.

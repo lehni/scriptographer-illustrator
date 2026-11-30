@@ -137,6 +137,14 @@ impl Registry {
     }
 
     /// The type of the effect `handle`, its default parameters, and the script that defines it.
+    /// The script that defines effect `kind`.
+    pub fn owner(&self, kind: &str) -> Option<u64> {
+        self.effects
+            .iter()
+            .find(|effect| effect.kind == kind && effect.defined)
+            .map(|effect| effect.owner)
+    }
+
     pub fn effect(&self, handle: sdk::AILiveEffectHandle) -> Option<(String, Json, u64)> {
         let effect = self
             .effects
@@ -283,6 +291,57 @@ pub fn go(
         Err(error) => console.report(error),
     }
     Ok(())
+}
+
+/// What the script effects of the selected art draw of it as it is now, as Paper.js JSON, with the
+/// script of the last effect. While a tool drags, Illustrator only draws effects once it's done,
+/// and the overlay shows these meanwhile. An effect that fails shows nothing here: Illustrator
+/// reports it when it runs it.
+pub fn previews(console: &mut Console, suites: &Suites) -> Vec<(u64, Json)> {
+    let mut selected = Vec::new();
+    for layer in read::layers(suites).unwrap_or_default() {
+        find_selected(suites, layer, &mut selected);
+    }
+    selected
+        .into_iter()
+        .filter_map(|(art, effects)| {
+            let mut output = unwrapped(read::tree(suites, art).ok()??);
+            let mut last = None;
+            for effect in effects {
+                let kind = effect["type"].as_str()?;
+                let owner = console.effect_owner(kind)?;
+                let parameters = effect["parameters"].to_string();
+                output = console
+                    .apply_effect(owner, kind, &parameters, &output)
+                    .ok()?;
+                last = Some(owner);
+            }
+            Some((last?, output))
+        })
+        .collect()
+}
+
+/// The selected art in `art` that has script effects, with them.
+fn find_selected(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+    found: &mut Vec<(sdk::AIArtHandle, Vec<Json>)>,
+) {
+    let art_suite = suites.art;
+    let mut attributes = 0;
+    let selected = sdk::AIArtUserAttr_kArtSelected as i32;
+    if call!(art_suite.GetArtUserAttr(art, selected, &mut attributes)) == 0 && attributes != 0 {
+        let effects = art_effects(suites, art).unwrap_or_default();
+        if !effects.is_empty() {
+            found.push((art, effects));
+            return;
+        }
+    }
+    if read::kind(suites, art).is_ok_and(read::is_container) {
+        for child in read::children(suites, art).unwrap_or_default() {
+            find_selected(suites, child, found);
+        }
+    }
 }
 
 /// The script effects on `art`, as Paper.js JSON (`{ type, parameters }`), in the order they

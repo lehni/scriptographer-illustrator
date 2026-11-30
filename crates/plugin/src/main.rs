@@ -599,6 +599,15 @@ thread_local! {
 
 /// Each tick: the overlay drawn again for a changed view, and the scripts' timers that are due.
 fn tick() {
+    let console =
+        PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));
+    if console.is_some_and(|console| {
+        console
+            .try_borrow()
+            .is_ok_and(|console| console.has_ended_previews())
+    }) {
+        OVERLAY_STALE.set(true);
+    }
     if OVERLAY_STALE.replace(false) {
         let console =
             PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use illustrator_sdk as sdk;
-use scriptographer_runtime::overlay::{Recording, View};
+use scriptographer_runtime::overlay::{BezPath, Recording, View};
 use scriptographer_runtime::{
     Engine, Error, PaletteEvent, Runtime, Scope, Setup, V8, Value, call_bundle, method, object,
     truthy,
@@ -123,6 +123,11 @@ impl Script {
         let result = bridge::refresh(&mut self.runtime, &self.scope)
             .and_then(|()| self.runtime.run_timers(now));
         self.finish(result, log);
+    }
+
+    /// The paths in `items` (Paper.js JSON), in their coordinates.
+    pub fn paths(&mut self, items: &[Json]) -> Result<Vec<BezPath>, Error> {
+        self.runtime.paths(&self.scope, items)
     }
 
     /// What its effect `kind` draws of `art` with `parameters` (JSON): Paper.js JSON.

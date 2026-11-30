@@ -271,6 +271,11 @@ impl Console {
     }
 
     /// The type and default parameters of the live effect `handle`, and the script that defines it.
+    /// The script that defines effect `kind`.
+    pub fn effect_owner(&self, kind: &str) -> Option<u64> {
+        self.effects.borrow().owner(kind)
+    }
+
     pub fn effect(&self, handle: sdk::AILiveEffectHandle) -> Option<(String, Json, u64)> {
         self.effects.borrow().effect(handle)
     }
@@ -325,13 +330,35 @@ impl Console {
                 Err(error) => self.lines.push(Line::Error(error.to_string())),
             }
         }
-        let changed = overlay.borrow_mut().set(view, drawn);
+        // While a tool drags, Illustrator draws effects only once it's done: their outlines show
+        // meanwhile.
+        let mut previews = Vec::new();
+        if is_mouse_down() {
+            let suites = self.suites;
+            for (owner, output) in crate::effects::previews(self, &suites) {
+                let script = self.scripts.iter_mut().find(|script| script.id == owner);
+                if let Some(Ok(paths)) = script.map(|script| script.paths(&[output])) {
+                    previews.extend(paths);
+                }
+            }
+        }
+        let changed = overlay.borrow_mut().set(view, drawn, &previews);
         if changed {
             overlay.borrow().invalidate();
             // Drawn now, as Illustrator doesn't draw by itself while a tool drags:
             let app_context = self.suites.app_context;
             call!(app_context.SyncAndDraw());
         }
+    }
+
+    /// Whether the overlay shows effect outlines of a drag that ended, and needs drawing again.
+    pub fn has_ended_previews(&self) -> bool {
+        !is_mouse_down()
+            && self
+                .overlay
+                .as_ref()
+                .and_then(|overlay| overlay.try_borrow().ok())
+                .is_some_and(|overlay| overlay.has_previews())
     }
 
     /// How many lines the console shows.
@@ -550,4 +577,9 @@ fn ended_line(text: &str, cursor: usize) -> String {
         .unwrap_or_default()
         .trim()
         .to_owned()
+}
+
+/// Whether the mouse button is down, as when a tool drags.
+fn is_mouse_down() -> bool {
+    objc2_app_kit::NSEvent::pressedMouseButtons() & 1 != 0
 }
