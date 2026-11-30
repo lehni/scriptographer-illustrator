@@ -419,6 +419,22 @@ fn give_effects() {
     }
 }
 
+/// The user picked an entry of a palette's menu: the script's palette gets the click.
+pub fn palette_picked(panel: sdk::AIPanelRef, item: u32) {
+    let picked = PLUGIN.with(|state| {
+        let state = state.try_borrow().ok()?;
+        let plugin = state.as_ref()?;
+        let (id, name) = plugin.palettes.picked(panel, item)?;
+        Some((id, name, plugin.console.clone()?))
+    });
+    if let Some((id, name, console)) = picked
+        && let Ok(mut console) = console.try_borrow_mut()
+    {
+        console.palette_event(id, scriptographer_runtime::PaletteEvent::Click(name));
+    }
+    after_console();
+}
+
 /// The user closed a palette's panel: the script's palette closes.
 pub fn palette_closed(panel: sdk::AIPanelRef) {
     let closed = PLUGIN.with(|state| {

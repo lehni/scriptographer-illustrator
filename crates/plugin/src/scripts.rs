@@ -11,12 +11,13 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use egui::{Align2, FontId, Sense, Ui, vec2};
+use illustrator_sdk as sdk;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSWorkspace};
+use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
 
 use crate::console::Console;
-use crate::suites::{Suites, call, check};
+use crate::suites::{OptionalSuite, Suites, call, check};
 use crate::theme::Tokens;
 use crate::unicode::UnicodeString;
 use crate::widgets::{self, BUTTON, GAP};
@@ -43,6 +44,12 @@ struct Entry {
     name: String,
     path: PathBuf,
     folder: bool,
+}
+
+/// What the bottom bar creates.
+enum Create {
+    Script,
+    Folder,
 }
 
 enum Action {
@@ -84,6 +91,7 @@ impl Scripts {
         let rows = self.rows(&folder);
         let (mut run, mut edit) = (None, None);
         let mut toggle = false;
+        let mut create = None;
         // Laid out from the bottom: the bar stays at the bottom, the tree takes the height above it.
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             widgets::bottom_bar(ui, |ui| {
@@ -110,6 +118,18 @@ impl Scripts {
                     && let Some(path) = &self.selected
                 {
                     reveal(path);
+                }
+                ui.add_space(GAP);
+                // New scripts and folders go in the selected folder, or the selected script's:
+                if widgets::icon_button(ui, "file-plus", "Create a New Script…", true, BUTTON)
+                    .clicked()
+                {
+                    create = Some(Create::Script);
+                }
+                if widgets::icon_button(ui, "folder-plus", "Create New Folder…", true, BUTTON)
+                    .clicked()
+                {
+                    create = Some(Create::Folder);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     toggle =
@@ -138,6 +158,26 @@ impl Scripts {
         if toggle {
             toggle_console();
         }
+        if let Some(create) = create {
+            let into = self.selected.as_ref().and_then(|path| {
+                if path.is_dir() {
+                    Some(path.clone())
+                } else {
+                    path.parent().map(Path::to_path_buf)
+                }
+            });
+            let into = into.unwrap_or(folder);
+            let made = match create {
+                Create::Script => new_script(&into),
+                Create::Folder => self.new_folder(&into),
+            };
+            // The new script or folder is selected, its folders open:
+            if let Some(made) = made {
+                self.open
+                    .extend(made.ancestors().skip(1).map(Path::to_path_buf));
+                self.selected = Some(made);
+            }
+        }
         if let Some(path) = run {
             if self.is_tool(&path) {
                 self.active = Some(path.clone());
@@ -147,6 +187,35 @@ impl Scripts {
         if let Some(path) = edit {
             open(&path);
         }
+    }
+
+    /// A new folder in `folder`, named in Illustrator's dialog, which suggests the first free
+    /// Untitled N, as in Scriptographer.
+    fn new_folder(&self, folder: &Path) -> Option<PathBuf> {
+        let user = OptionalSuite::<sdk::AIUserSuite>::acquire(
+            self.suites.basic,
+            sdk::kAIUserSuite,
+            sdk::kAIUserSuiteVersion,
+        )?;
+        let user_suite = user.suite;
+        let text = |text: &str| UnicodeString::new(self.suites.unicode_string, text);
+        let (title, label) = (text("New Folder"), text("Name:"));
+        let mut name = text(&free_name(folder, "Untitled", ""));
+        let asked = call!(user_suite.GetInputFromUser(
+            title.raw(),
+            std::ptr::null(),
+            label.raw(),
+            name.raw_mut(),
+            None,
+            std::ptr::null_mut(),
+            0
+        ));
+        let name = name.text();
+        if asked != 0 || name.trim().is_empty() || name.contains('/') {
+            return None;
+        }
+        let path = folder.join(name.trim());
+        std::fs::create_dir(&path).ok().map(|()| path)
     }
 
     /// Asks for the scripts folder, and keeps it in Illustrator's preferences.
@@ -393,6 +462,38 @@ fn entries(folder: &Path) -> Vec<Entry> {
 
 fn url(path: &Path) -> objc2::rc::Retained<NSURL> {
     NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
+}
+
+/// A new, empty script in `folder`, named in the save panel, which suggests the first free
+/// Untitled N.js, as in Scriptographer.
+fn new_script(folder: &Path) -> Option<PathBuf> {
+    let mtm = MainThreadMarker::new()?;
+    let panel = NSSavePanel::savePanel(mtm);
+    panel.setDirectoryURL(Some(&url(folder)));
+    panel.setNameFieldStringValue(&NSString::from_str(&free_name(folder, "Untitled", ".js")));
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    let path = PathBuf::from(panel.URL()?.path()?.to_string());
+    // The panel may have asked whether to replace a file: a new script never does.
+    if path.exists() {
+        return None;
+    }
+    std::fs::write(&path, "").ok().map(|()| path)
+}
+
+/// The first of `base`, `base 2`, `base 3`… with `extension` that `folder` has no file of.
+fn free_name(folder: &Path, base: &str, extension: &str) -> String {
+    (1..)
+        .map(|n| {
+            if n == 1 {
+                format!("{base}{extension}")
+            } else {
+                format!("{base} {n}{extension}")
+            }
+        })
+        .find(|name| !folder.join(name).exists())
+        .unwrap_or_default()
 }
 
 /// Opens the script at `path` in the editor the system opens scripts in.

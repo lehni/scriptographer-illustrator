@@ -8,7 +8,7 @@ use illustrator_sdk as sdk;
 
 use crate::{
     egui_view::{EguiView, Ui},
-    suites::{Suites, call, check},
+    suites::{OptionalSuite, Suites, call, check},
     unicode::UnicodeString,
 };
 
@@ -107,6 +107,46 @@ impl Panel {
     pub fn on_closed(&self, suites: &Suites, closed: extern "C" fn(sdk::AIPanelRef)) {
         let panel_suite = suites.panel;
         call!(panel_suite.SetClosedNotifyProc(self.panel, Some(closed)));
+    }
+
+    /// Gives the panel a menu of `items`, each an id, its text (none for a separator) and whether
+    /// it's enabled, which calls `picked` with the id the user picked; no menu without items.
+    pub fn set_menu(
+        &self,
+        suites: &Suites,
+        items: &[(u32, Option<String>, bool)],
+        picked: extern "C" fn(sdk::AIPanelRef, u32),
+    ) {
+        let Some(menus) = OptionalSuite::<sdk::AIPanelFlyoutMenuSuite>::acquire(
+            suites.basic,
+            sdk::kAIPanelFlyoutMenuSuite,
+            sdk::kAIPanelFlyoutMenuSuiteVersion,
+        ) else {
+            return;
+        };
+        let (panel_suite, menu_suite) = (suites.panel, menus.suite);
+        let mut old = std::ptr::null_mut();
+        call!(panel_suite.GetFlyoutMenu(self.panel, &mut old));
+        let mut menu = std::ptr::null_mut();
+        if !items.is_empty() && call!(menu_suite.Create(&mut menu)) == 0 {
+            for (id, text, enabled) in items {
+                match text {
+                    Some(text) => {
+                        let text = UnicodeString::new(suites.unicode_string, text);
+                        call!(menu_suite.AppendItem(menu, *id, text.raw()));
+                        call!(menu_suite.SetItemEnabled(menu, *id, u8::from(*enabled)));
+                    }
+                    None => {
+                        call!(menu_suite.AppendSeparator(menu, *id));
+                    }
+                }
+            }
+            call!(panel_suite.SetFlyoutMenuProc(self.panel, Some(picked)));
+        }
+        call!(panel_suite.SetFlyoutMenu(self.panel, menu));
+        if !old.is_null() {
+            call!(menu_suite.Destroy(old));
+        }
     }
 
     pub fn show(&self, suites: &Suites) {

@@ -31,6 +31,8 @@ static ICONS: &[(&str, &[u8])] = icons![
     "chevron-down",
     "chevron-right",
     "file-code",
+    "file-plus",
+    "folder-plus",
     "dc-scriptographer-tool",
     "dc-scriptographer-tool-active",
 ];

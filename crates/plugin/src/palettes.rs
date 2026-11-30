@@ -68,6 +68,7 @@ impl Palettes {
                     components,
                     values,
                 };
+                set_menu(suites, &view.panel, &view.state.borrow().components);
                 view.panel.show(suites);
                 view.panel.repaint();
                 continue;
@@ -87,6 +88,7 @@ impl Palettes {
             ) {
                 Ok(panel) => {
                     panel.on_closed(suites, closed);
+                    set_menu(suites, &panel, &state.borrow().components);
                     self.views.push(View {
                         title,
                         panel,
@@ -107,12 +109,50 @@ impl Palettes {
         view.state.borrow_mut().id.take()
     }
 
+    /// The id of the palette whose panel's menu the user picked `item` in, and the name of its
+    /// component.
+    pub fn picked(&self, panel: sdk::AIPanelRef, item: u32) -> Option<(u64, String)> {
+        let view = self.views.iter().find(|view| view.panel.is(panel))?;
+        let state = view.state.borrow();
+        let component = state
+            .components
+            .get(usize::try_from(item).ok()?.checked_sub(1)?)?;
+        Some((state.id?, component["name"].as_str()?.to_owned()))
+    }
+
     /// Illustrator requires panels to be destroyed when it shuts down.
     pub fn destroy(&mut self, suites: &Suites) {
         for view in self.views.drain(..) {
             view.panel.destroy(suites);
         }
     }
+}
+
+/// The panel's menu: the palette's menu entries and separators, each by its component's index + 1.
+fn set_menu(suites: &Suites, panel: &Panel, components: &[Value]) {
+    let items: Vec<(u32, Option<String>, bool)> = components
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| is_menu(c) && c["visible"].as_bool() != Some(false))
+        .map(|(index, c)| {
+            let text = (c["type"] != "menu-separator").then(|| {
+                c["label"]
+                    .as_str()
+                    .map_or_else(|| text(&c["value"]), str::to_owned)
+            });
+            (
+                index as u32 + 1,
+                text,
+                c["enabled"].as_bool().unwrap_or(true),
+            )
+        })
+        .collect();
+    panel.set_menu(suites, &items, picked);
+}
+
+/// Illustrator's notification that the user picked an entry of a palette's menu.
+extern "C" fn picked(panel: sdk::AIPanelRef, item: u32) {
+    let _ = std::panic::catch_unwind(|| crate::palette_picked(panel, item));
 }
 
 /// Illustrator's notification that the user closed a panel.
