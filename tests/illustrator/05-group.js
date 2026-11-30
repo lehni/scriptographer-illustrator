@@ -1,8 +1,8 @@
 // A group a script makes becomes a group with its children, bottom first.
 //@paper
 new Group([
-    new Path.Rectangle({ point: [0, 0], size: [10, 10], name: 'bottom' }),
-    new Path.Rectangle({ point: [20, 0], size: [10, 10], name: 'top' })
+    Path.rectangle({ point: [0, 0], size: [10, 10], name: 'bottom' }),
+    Path.rectangle({ point: [20, 0], size: [10, 10], name: 'top' })
 ]);
 //@jsx
 var g = app.activeDocument.groupItems;

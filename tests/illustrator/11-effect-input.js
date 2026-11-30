@@ -10,7 +10,7 @@ new Effect({
         return art.outline({ insert: false });
     }
 });
-var path = new Path.Rectangle({
+var path = Path.rectangle({
     point: [10, 20],
     size: [100, 50],
     fillColor: 'red',

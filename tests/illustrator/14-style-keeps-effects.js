@@ -9,7 +9,7 @@ new Effect({
         return event.art;
     }
 });
-var path = new Path.Rectangle({ point: [10, 20], size: [100, 50], name: 'box' });
+var path = Path.rectangle({ point: [10, 20], size: [100, 50], name: 'box' });
 path.addEffect({ type: 'grow', parameters: { factor: 3 } });
 //@paper
 project.activeLayer.children['box'].fillColor = 'red';

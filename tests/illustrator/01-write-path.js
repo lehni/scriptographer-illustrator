@@ -1,7 +1,7 @@
 // A path a script makes becomes a path in the document, with its fill, at its place: Paper.js's
 // y axis points down from the artboard's top left, Illustrator's up.
 //@paper
-new Path.Circle({ center: [100, 100], radius: 50, fillColor: 'red' });
+Path.circle({ center: [100, 100], radius: 50, fillColor: 'red' });
 //@jsx
 var p = app.activeDocument.pathItems[0];
 var b = p.geometricBounds;

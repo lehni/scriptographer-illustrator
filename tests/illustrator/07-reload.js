@@ -1,6 +1,6 @@
 // New items keep their names, and a script sees what changed in the document since it last ran.
 //@paper
-new Path.Rectangle({ point: [0, 0], size: [10, 10], name: 'a' });
+Path.rectangle({ point: [0, 0], size: [10, 10], name: 'a' });
 //@jsx
 app.activeDocument.pathItems[0].name
 //@expect
