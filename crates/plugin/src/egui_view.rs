@@ -430,9 +430,7 @@ impl EguiView {
     /// Runs egui for one frame and draws it, once the view is in a window and has a size. A
     /// panic stays here: unwinding into AppKit and the host aborts it.
     fn paint(&self) {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.paint_frame())).is_err() {
-            // The panic hook logged it; the frame is lost, the view goes on.
-        }
+        crate::guarded("drawing a panel", || self.paint_frame());
     }
 
     fn paint_frame(&self) {

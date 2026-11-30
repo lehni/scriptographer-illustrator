@@ -86,10 +86,39 @@ pub unsafe extern "C" fn PluginMain(
             error
         }
         Err(_) => {
-            log::line(&format!("{caller:?} {selector:?} panicked"));
+            report_panic(&format!("{caller:?} {selector:?}"));
             suites::PANICKED
         }
     }
+}
+
+/// Runs `f`, which AppKit calls outside Illustrator's messages (a timer, an event monitor, a
+/// window's delegate): a panic stays here, as unwinding into AppKit ends Illustrator.
+pub fn guarded<R: Default>(what: &str, f: impl FnOnce() -> R) -> R {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        report_panic(what);
+        R::default()
+    })
+}
+
+/// Tells the user that the plug-in failed doing `what`, in the console, and logs it, after the
+/// panic hook logged where.
+fn report_panic(what: &str) {
+    log::line(&format!("{what} panicked"));
+    let console = PLUGIN.with(|state| {
+        state
+            .try_borrow()
+            .ok()
+            .and_then(|state| state.as_ref()?.console.clone())
+    });
+    if let Some(console) = console
+        && let Ok(mut console) = console.try_borrow_mut()
+    {
+        console.report(scriptographer_runtime::Error::Script(format!(
+            "Scriptographer failed: {what}. Its log is in ~/Library/Logs/Scriptographer.log."
+        )));
+    }
+    after_console();
 }
 
 fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sdk::ASErr> {
@@ -385,8 +414,8 @@ pub fn after_console() {
     repaint();
 }
 
-/// Gives art the script effects the console's last run gave it, now that the console is free for
-/// Illustrator to run them.
+/// Gives art the script effects the console's last run gave it, and draws again those Illustrator
+/// asked for meanwhile, now that the console is free for Illustrator to run them.
 fn give_effects() {
     let Some((suites, plugin, console)) = PLUGIN.with(|state| {
         let state = state.try_borrow().ok()?;
@@ -402,7 +431,7 @@ fn give_effects() {
     else {
         return;
     };
-    if pending.is_empty() {
+    if pending.is_empty() && !effects::has_deferred() {
         return;
     }
     let _context = suites::AppContext::push(&suites, plugin);
@@ -410,6 +439,7 @@ fn give_effects() {
         .into_iter()
         .filter_map(|(art, effects)| effects::set_art_effects(&suites, art, &effects).err())
         .collect();
+    effects::redraw_deferred(&suites);
     if let Ok(mut console) = console.try_borrow_mut() {
         for error in failed {
             console.report(error);
@@ -473,9 +503,14 @@ fn live_effect(selector: &CStr, message: *mut c_void) -> Result<(), sdk::ASErr> 
     }) else {
         return Ok(());
     };
-    // A script that changes the document may make Illustrator ask for an effect's art: the effect
-    // then keeps its art until it's asked again.
+    // A script that changes the document may make Illustrator ask for an effect's art: it keeps
+    // its art as it is, and draws again once the script is done.
     let Ok(mut console) = console.try_borrow_mut() else {
+        if selector == sdk::kSelectorAIGoLiveEffect {
+            // SAFETY: this selector comes with a Go message.
+            let message = unsafe { &*message.cast::<sdk::AILiveEffectGoMessage>() };
+            effects::defer(message.srcArt);
+        }
         return Ok(());
     };
     if selector == sdk::kSelectorAIEditLiveEffectParameters {
@@ -565,24 +600,15 @@ fn tick() {
 /// Answers the control channel's requests.
 fn poll_control() {
     // Taken out while it runs, as what it runs may send the plug-in messages:
-    let Some((suites, plugin, Some(mut control), Some(console))) =
-        PLUGIN.with_borrow_mut(|state| {
-            state.as_mut().map(|plugin| {
-                (
-                    plugin.suites,
-                    plugin.plugin,
-                    plugin.control.take(),
-                    plugin.console.clone(),
-                )
-            })
-        })
-    else {
+    let Some((Some(mut control), Some(console))) = PLUGIN.with_borrow_mut(|state| {
+        state
+            .as_mut()
+            .map(|plugin| (plugin.control.take(), plugin.console.clone()))
+    }) else {
         return;
     };
     if let Ok(mut console) = console.try_borrow_mut() {
-        // Outside Illustrator's messages, what a request changes needs its context:
-        let _context = suites::AppContext::push(&suites, plugin);
-        control.poll(&suites, &mut console);
+        control.poll(&mut console);
     }
     PLUGIN.with_borrow_mut(|state| {
         if let Some(plugin) = state {
@@ -595,11 +621,9 @@ fn poll_control() {
 /// Gives a key typed on the canvas to the script, when its tool handles keys. Returns whether it
 /// did.
 fn key_event(key: keys::Key) -> bool {
-    let Some((suites, plugin, console)) = PLUGIN.with_borrow(|state| {
-        state
-            .as_ref()
-            .and_then(|plugin| Some((plugin.suites, plugin.plugin, plugin.console.clone()?)))
-    }) else {
+    let Some(console) =
+        PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()))
+    else {
         return false;
     };
     let Ok(mut console) = console.try_borrow_mut() else {
@@ -609,11 +633,11 @@ fn key_event(key: keys::Key) -> bool {
         return false;
     }
     // Outside Illustrator's messages, what the script changes needs its context:
-    let _context = suites::AppContext::push(&suites, plugin);
-    console.tool_event(ToolEvent::Key(key));
-    drop(console);
+    let context = console.context();
+    let prevented = console.tool_event(ToolEvent::Key(key));
+    drop((console, context));
     after_console();
-    true
+    prevented
 }
 
 /// Sends a tool message to the console's script, then shows what it printed.

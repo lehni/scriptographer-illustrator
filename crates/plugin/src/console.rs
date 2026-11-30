@@ -87,12 +87,22 @@ impl Console {
     pub fn run_source(&mut self, source: &str) -> Vec<String> {
         let start = self.lines.len();
         // Runs read and change the document, which needs Illustrator's context outside its messages:
-        let _context = AppContext::push(&self.suites, self.plugin);
+        let _context = self.context();
         if let Some(console) = self.scripts.first_mut() {
             console.run(source, &mut self.lines);
         }
         self.after(0);
-        self.lines[start..]
+        self.output_since(start)
+    }
+
+    /// Illustrator's context, which work outside its messages needs while it runs.
+    pub fn context(&self) -> AppContext {
+        AppContext::push(&self.suites, self.plugin)
+    }
+
+    /// What the scripts printed and how they failed since the log had `start` lines, as shown.
+    pub fn output_since(&self, start: usize) -> Vec<String> {
+        self.lines[start.min(self.lines.len())..]
             .iter()
             .map(|line| match line {
                 Line::Output(text) => text.clone(),
@@ -194,16 +204,20 @@ impl Console {
         }
     }
 
-    /// Sends `event` to the tool script, and writes what it changed back.
-    pub fn tool_event(&mut self, event: ToolEvent) {
+    /// Sends `event` to the tool script, and writes what it changed back. Returns whether the
+    /// script prevented the default of a key, which then is its alone.
+    pub fn tool_event(&mut self, event: ToolEvent) -> bool {
         let Some(id) = self.tool else {
-            return;
+            return false;
         };
         let time = self.start.elapsed().as_secs_f64();
-        if let Some(script) = self.scripts.iter_mut().find(|script| script.id == id) {
-            script.tool_event(event, time, &mut self.lines);
-        }
+        let prevented = self
+            .scripts
+            .iter_mut()
+            .find(|script| script.id == id)
+            .is_some_and(|script| script.tool_event(event, time, &mut self.lines));
         self.after(id);
+        prevented
     }
 
     /// Whether the tool script's tool handles keys, which then are its own on the canvas.

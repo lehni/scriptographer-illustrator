@@ -6,8 +6,10 @@
 //! the front, so tests don't take over the screen.
 //!
 //! Methods: `{"method": "run", "source": …}` runs PaperScript in the console and gives what it
-//! printed; `newDocument` makes an RGB document; `closeDocument` closes the current one without
-//! saving it.
+//! printed; `{"method": "tool", "event": …, "point": [x, y], "modifiers": […]}` gives the tool
+//! script what the user does with its tool (`select`, `deselect`, `down`, `drag`, `move`, `up`),
+//! at a point in Paper.js's coordinates with the keys held (`shift`, `control`, `alt`, `meta`),
+//! and gives what it printed.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -18,12 +20,11 @@ use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
 
-use illustrator_sdk as sdk;
 use serde_json::{Value, json};
 
-use crate::console::Console;
-use crate::suites::{OptionalSuite, Suites, call, check, error_name};
-use crate::unicode::UnicodeString;
+use scriptographer_runtime::{Modifiers, MouseEvent};
+
+use crate::console::{Console, ToolEvent};
 
 pub struct Control {
     listener: TcpListener,
@@ -61,7 +62,8 @@ impl Control {
         let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
         NSApplication::sharedApplication(mtm)
             .setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
-        let block = RcBlock::new(move |_: NonNull<NSTimer>| poll());
+        let block =
+            RcBlock::new(move |_: NonNull<NSTimer>| crate::guarded("the control channel", poll));
         // SAFETY: the block only calls `poll`; the timer stays with this struct, which stops it.
         let timer =
             unsafe { NSTimer::timerWithTimeInterval_repeats_block(1.0 / 60.0, true, &block) };
@@ -76,7 +78,7 @@ impl Control {
     }
 
     /// Takes new connections, and answers the requests that came in.
-    pub fn poll(&mut self, suites: &Suites, console: &mut Console) {
+    pub fn poll(&mut self, console: &mut Console) {
         while let Ok((stream, _)) = self.listener.accept() {
             if stream.set_nonblocking(true).is_ok() {
                 self.connections.push(Connection {
@@ -98,7 +100,7 @@ impl Control {
             while let Some(end) = connection.pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = connection.pending.drain(..=end).collect();
                 let answer = match serde_json::from_slice::<Value>(&line) {
-                    Ok(request) => handle(suites, console, &request),
+                    Ok(request) => handle(console, &request),
                     Err(error) => Err(format!("not JSON: {error}")),
                 };
                 let answer = match answer {
@@ -118,7 +120,7 @@ impl Control {
     }
 }
 
-fn handle(suites: &Suites, console: &mut Console, request: &Value) -> Result<Value, String> {
+fn handle(console: &mut Console, request: &Value) -> Result<Value, String> {
     match request.get("method").and_then(Value::as_str) {
         Some("run") => {
             let source = request
@@ -127,43 +129,46 @@ fn handle(suites: &Suites, console: &mut Console, request: &Value) -> Result<Val
                 .ok_or("run: no source")?;
             Ok(Value::String(console.run_source(source).join("\n")))
         }
-        Some("newDocument") => {
-            let list = suites.document_list;
-            // The Web preset's documents are RGB:
-            let mut preset = UnicodeString::new(suites.unicode_string, "Web");
-            let mut document = std::ptr::null_mut();
-            let error = call!(list.New(
-                preset.raw_mut(),
-                std::ptr::null_mut(),
-                sdk::_ActionDialogStatus_kDialogNone,
-                &mut document
-            ));
-            check(error).map_err(|error| format!("newDocument: {}", error_name(error)))?;
-            Ok(Value::Null)
-        }
-        Some("closeDocument") => {
-            // Illustrator's own close, told not to save, which doesn't ask:
-            let actions = OptionalSuite::<sdk::AIActionManagerSuite>::acquire(
-                suites.basic,
-                sdk::kAIActionManagerSuite,
-                sdk::kAIActionManagerSuiteVersion,
-            )
-            .ok_or("closeDocument: no action manager")?;
-            let manager = actions.suite;
-            let mut parameters = std::ptr::null_mut();
-            check(call!(manager.AINewActionParamValue(&mut parameters)))
-                .map_err(|error| format!("closeDocument: {}", error_name(error)))?;
-            call!(manager.AIActionSetBoolean(parameters, u32::from_be_bytes(*b"save"), 0));
-            let closed = call!(manager.PlayActionEvent(
-                sdk::kAICloseDocumentAction.as_ptr(),
-                sdk::_ActionDialogStatus_kDialogOff,
-                parameters
-            ));
-            call!(manager.AIDeleteActionParamValue(parameters));
-            check(closed).map_err(|error| format!("closeDocument: {}", error_name(error)))?;
-            Ok(Value::Null)
+        Some("tool") => {
+            let event = tool_event(request)?;
+            let start = console.line_count();
+            // Outside Illustrator's messages, as the canvas's keys are:
+            let _context = console.context();
+            console.tool_event(event);
+            Ok(Value::String(console.output_since(start).join("\n")))
         }
         Some(other) => Err(format!("unknown method {other}")),
         None => Err("no method".into()),
+    }
+}
+
+/// The tool event a `tool` request describes.
+fn tool_event(request: &Value) -> Result<ToolEvent, String> {
+    let point = || -> Result<(f64, f64), String> {
+        let at = |index: usize| request["point"][index].as_f64();
+        at(0)
+            .zip(at(1))
+            .ok_or_else(|| "tool: no point [x, y]".to_owned())
+    };
+    let held = |name: &str| {
+        request["modifiers"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|held| held == name))
+    };
+    let modifiers = Modifiers {
+        shift: held("shift"),
+        control: held("control"),
+        alt: held("alt"),
+        meta: held("meta"),
+    };
+    // Illustrator's drags and moves both reach the script as moves:
+    let mouse = |kind| Ok(ToolEvent::Mouse(kind, point()?, modifiers));
+    match request["event"].as_str() {
+        Some("select") => Ok(ToolEvent::Activate(true)),
+        Some("deselect") => Ok(ToolEvent::Activate(false)),
+        Some("down") => mouse(MouseEvent::Down),
+        Some("drag" | "move") => mouse(MouseEvent::Move),
+        Some("up") => mouse(MouseEvent::Up),
+        other => Err(format!("tool: unknown event {other:?}")),
     }
 }

@@ -1,10 +1,11 @@
 //! Text frames as Paper.js text items: point text is a `PointText`, area text an `AreaText` and
 //! text on a path a `PathText`, with its matrix, its text path, and its runs with their character
-//! styles, in the form of `exportJSON()`. Read through Illustrator's text engine, whose suites
-//! the bridge acquires when it first meets text, so Illustrator without them still loads the
-//! plug-in.
+//! styles, in the form of `exportJSON()`. Read and written through Illustrator's text engine,
+//! whose suites the bridge acquires when it first meets text, so Illustrator without them still
+//! loads the plug-in.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use illustrator_sdk as sdk;
 use serde_json::{Map, Value as Json, json};
@@ -43,6 +44,9 @@ struct TextSuites {
     paint: OptionalSuite<sdk::ATE_ApplicationPaintSuite>,
     ai_paint: OptionalSuite<sdk::AIATEPaintSuite>,
     ai_font: OptionalSuite<sdk::AIFontSuite>,
+    transform: OptionalSuite<sdk::AITransformArtSuite>,
+    /// The fonts found for families, weights and slants, as finding one goes through them all.
+    fonts: RefCell<HashMap<(String, u16, String), sdk::AIFontKey>>,
 }
 
 thread_local! {
@@ -90,6 +94,12 @@ impl TextSuites {
                 sdk::kAIATEPaintSuiteVersion,
             )?,
             ai_font: OptionalSuite::acquire(basic, sdk::kAIFontSuite, sdk::kAIFontSuiteVersion)?,
+            transform: OptionalSuite::acquire(
+                basic,
+                sdk::kAITransformArtSuite,
+                sdk::kAITransformArtSuiteVersion,
+            )?,
+            fonts: RefCell::new(HashMap::new()),
         })
     }
 }
@@ -329,25 +339,350 @@ impl TextSuites {
         let ai_font = self.ai_font.suite;
         let mut key = std::ptr::null_mut();
         check(call!(ai_font.FontKeyFromFont(font, &mut key))).ok()?;
-        let name = |get: unsafe extern "C" fn(
-            sdk::AIFontKey,
-            *mut std::ffi::c_char,
-            i16,
-        ) -> sdk::AIErr| {
-            let mut buffer = [0 as std::ffi::c_char; 256];
-            // SAFETY: the suite's function, with a buffer of the length it's given.
-            (unsafe { get(key, buffer.as_mut_ptr(), buffer.len() as i16) } == 0).then(|| {
-                // SAFETY: the suite wrote a NUL-terminated name into the buffer.
-                unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
-                    .to_string_lossy()
-                    .into_owned()
-            })
-        };
-        let family = name(ai_font.GetFontFamilyUIName?)?;
-        let style = name(ai_font.GetFontStyleUIName?).unwrap_or_default();
+        let family = self.family(key)?;
+        let style = self.style(key).unwrap_or_default();
         let (weight, slant) = face(&style);
         Some((family, weight, slant))
     }
+
+    fn family(&self, key: sdk::AIFontKey) -> Option<String> {
+        font_name(key, self.ai_font.suite.GetFontFamilyUIName?)
+    }
+
+    fn style(&self, key: sdk::AIFontKey) -> Option<String> {
+        font_name(key, self.ai_font.suite.GetFontStyleUIName?)
+    }
+}
+
+/// A font's name, as `get` gives it.
+fn font_name(
+    key: sdk::AIFontKey,
+    get: unsafe extern "C" fn(sdk::AIFontKey, *mut std::ffi::c_char, i16) -> sdk::AIErr,
+) -> Option<String> {
+    let mut buffer = [0 as std::ffi::c_char; 256];
+    // SAFETY: the suite's function, with a buffer of the length it's given.
+    (unsafe { get(key, buffer.as_mut_ptr(), buffer.len() as i16) } == 0).then(|| {
+        // SAFETY: the suite wrote a NUL-terminated name into the buffer.
+        unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// New point text, placed by `order` and `prep` as `NewArt` places art.
+pub fn new_point_text(
+    suites: &Suites,
+    order: i16,
+    prep: sdk::AIArtHandle,
+) -> Result<sdk::AIArtHandle, sdk::ASErr> {
+    with(suites, |text| {
+        let frame_suite = text.frame.suite;
+        let mut art = std::ptr::null_mut();
+        check(call!(frame_suite.NewPointText(
+            order,
+            prep,
+            sdk::AITextOrientation_kHorizontalTextOrientation,
+            sdk::AIRealPoint { h: 0.0, v: 0.0 },
+            &mut art
+        )))?;
+        Ok(art)
+    })
+    .unwrap_or(Err(crate::suites::MISSING))
+}
+
+/// Writes `content` to the text frame `art`, with the character styles of its `runs`, each as
+/// `TextRange.toJSON()` gives it: its `start`, its `end`, and the style properties it sets.
+pub fn write_content(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+    content: &str,
+    runs: &[Json],
+) -> Result<(), sdk::ASErr> {
+    with(suites, |text| text.write_content(art, content, runs))
+        .unwrap_or(Err(crate::suites::MISSING))
+}
+
+/// Moves the text frame `art` to Paper.js's `matrix`.
+pub fn write_matrix(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+    matrix: [f64; 6],
+) -> Result<(), sdk::ASErr> {
+    with(suites, |text| text.write_matrix(art, matrix)).unwrap_or(Err(crate::suites::MISSING))
+}
+
+impl TextSuites {
+    fn write_content(
+        &self,
+        art: sdk::AIArtHandle,
+        content: &str,
+        runs: &[Json],
+    ) -> Result<(), sdk::ASErr> {
+        let (frame_suite, range_suite) = (self.frame.suite, self.range.suite);
+        let mut range = std::ptr::null_mut();
+        check(call!(frame_suite.GetATETextRange(art, &mut range)))?;
+        // Paper.js ends paragraphs with a line feed, Illustrator with a carriage return, which
+        // keeps the runs' offsets:
+        let units: Vec<u16> = content
+            .encode_utf16()
+            .map(|unit| {
+                if unit == u16::from(b'\n') {
+                    u16::from(b'\r')
+                } else {
+                    unit
+                }
+            })
+            .collect();
+        let length = i32::try_from(units.len()).map_err(|_| sdk::kSPBadParameterError)?;
+        // The new text goes in before the old one goes, as removing all of a story's text brings
+        // Illustrator down:
+        let mut old = 0;
+        let mut text = std::ptr::null_mut();
+        let written = check(ate!(range_suite.GetSize(range, &mut old)))
+            .and_then(|()| {
+                check(ate!(range_suite.InsertAfter_AsUnicode(
+                    range,
+                    units.as_ptr(),
+                    length
+                )))
+            })
+            .and_then(|()| check(ate!(range_suite.Clone(range, &mut text))))
+            .and_then(|()| check(ate!(range_suite.SetRange(text, 0, old))))
+            .and_then(|()| check(ate!(range_suite.Remove(text))))
+            .and_then(|()| check(ate!(range_suite.SetRange(text, 0, length))))
+            .and_then(|()| runs.iter().try_for_each(|run| self.write_run(text, run)));
+        if !text.is_null() {
+            release!(range_suite.Release(text));
+        }
+        release!(range_suite.Release(range));
+        written
+    }
+
+    /// Gives the part of `text` that `run` covers its character style.
+    fn write_run(&self, text: sdk::ATE_TextRangeRef, run: &Json) -> Result<(), sdk::ASErr> {
+        let (range_suite, chars) = (self.range.suite, self.chars.suite);
+        let offset = |key: &str| run[key].as_f64().map(|n| n as i32);
+        let (Some(start), Some(end)) = (offset("start"), offset("end")) else {
+            return Ok(());
+        };
+        if start >= end {
+            return Ok(());
+        }
+        let mut range = std::ptr::null_mut();
+        check(ate!(range_suite.Clone(text, &mut range)))?;
+        let mut features = std::ptr::null_mut();
+        let written = check(ate!(range_suite.SetRange(range, start, end)))
+            .and_then(|()| check(ate!(chars.Initialize(&mut features))))
+            .and_then(|()| self.write_char_properties(features, run))
+            .and_then(|()| check(ate!(range_suite.SetLocalCharFeatures(range, features))));
+        if !features.is_null() {
+            release!(chars.Release(features));
+        }
+        release!(range_suite.Release(range));
+        written
+    }
+
+    /// Sets the character properties of Paper.js's `props` in `features`, those that it has:
+    /// the others stay Illustrator's defaults.
+    fn write_char_properties(
+        &self,
+        features: sdk::ATE_CharFeaturesRef,
+        props: &Json,
+    ) -> Result<(), sdk::ASErr> {
+        let chars = self.chars.suite;
+        if let Some(family) = props["fontFamily"].as_str() {
+            let weight = match &props["fontWeight"] {
+                Json::Number(weight) => weight.as_u64().map_or(400, |w| w as u16),
+                Json::String(weight) if weight == "bold" => 700,
+                _ => 400,
+            };
+            let slant = props["fontStyle"].as_str().unwrap_or("normal");
+            // A font from its key is Illustrator's, not the caller's to release:
+            if let Some(font) = self.find_font(family, weight, slant) {
+                check(ate!(chars.SetFont(features, font)))?;
+            }
+        }
+        let size = props["fontSize"].as_f64();
+        if let Some(size) = size {
+            check(ate!(chars.SetFontSize(features, size as f32)))?;
+        }
+        // CSS's line heights: `auto` or `normal`, a length in pixels, or a factor of the size:
+        let leading = match &props["lineHeight"] {
+            Json::String(height) if height == "auto" || height == "normal" => Some(None),
+            Json::String(height) => height
+                .strip_suffix("px")
+                .and_then(|height| height.trim().parse::<f64>().ok())
+                .map(Some),
+            Json::Number(factor) => factor
+                .as_f64()
+                .map(|factor| Some(factor * size.unwrap_or(12.0))),
+            _ => None,
+        };
+        if let Some(leading) = leading {
+            check(ate!(
+                chars.SetAutoLeading(features, leading.is_none() as u8)
+            ))?;
+            if let Some(leading) = leading {
+                check(ate!(chars.SetLeading(features, leading as f32)))?;
+            }
+        }
+        if let Some(tracking) = props["letterTracking"].as_f64() {
+            check(ate!(chars.SetTracking(features, tracking.round() as i32)))?;
+        }
+        if let Some(shift) = props["baselineShift"].as_f64() {
+            check(ate!(chars.SetBaselineShift(features, shift as f32)))?;
+        }
+        for fill in [true, false] {
+            let key = if fill { "fillColor" } else { "strokeColor" };
+            if props.get(key).is_some() {
+                self.write_paint(features, fill, super::write::color(&props[key]))?;
+            }
+        }
+        if let Some(width) = props["strokeWidth"].as_f64() {
+            check(ate!(chars.SetLineWidth(features, width as f32)))?;
+        }
+        Ok(())
+    }
+
+    /// Fills or strokes `features` with `color`, or not without one.
+    fn write_paint(
+        &self,
+        features: sdk::ATE_CharFeaturesRef,
+        fill: bool,
+        color: Option<sdk::AIColor>,
+    ) -> Result<(), sdk::ASErr> {
+        let (chars, paint_suite, ai_paint) =
+            (self.chars.suite, self.paint.suite, self.ai_paint.suite);
+        let painted = u8::from(color.is_some());
+        check(if fill {
+            ate!(chars.SetFill(features, painted))
+        } else {
+            ate!(chars.SetStroke(features, painted))
+        })?;
+        let Some(color) = color else {
+            return Ok(());
+        };
+        let mut paint = std::ptr::null_mut();
+        check(call!(
+            ai_paint.CreateATEApplicationPaint(&color, &mut paint)
+        ))?;
+        let written = check(if fill {
+            ate!(chars.SetFillColor(features, paint))
+        } else {
+            ate!(chars.SetStrokeColor(features, paint))
+        });
+        release!(paint_suite.Release(paint));
+        written
+    }
+
+    /// The font of `family` whose style comes closest to `weight` and `slant`.
+    fn find_font(&self, family: &str, weight: u16, slant: &str) -> Option<sdk::ATE_FontRef> {
+        let id = (family.to_lowercase(), weight, slant.to_owned());
+        let cached = self.fonts.borrow().get(&id).copied();
+        let key = match cached {
+            Some(key) => key,
+            None => {
+                let key = self.font_key(&id.0, weight, slant)?;
+                self.fonts.borrow_mut().insert(id, key);
+                key
+            }
+        };
+        let ai_font = self.ai_font.suite;
+        let mut font = std::ptr::null_mut();
+        check(call!(ai_font.FontFromFontKey(key, &mut font))).ok()?;
+        Some(font)
+    }
+
+    fn font_key(&self, family: &str, weight: u16, slant: &str) -> Option<sdk::AIFontKey> {
+        let ai_font = self.ai_font.suite;
+        let mut count = 0;
+        check(call!(ai_font.CountTypefaces(&mut count))).ok()?;
+        for index in 0..count {
+            let mut typeface = std::ptr::null_mut();
+            let mut styles = 0;
+            if call!(ai_font.IndexTypefaceList(index, &mut typeface)) != 0
+                || call!(ai_font.CountTypefaceStyles(typeface, &mut styles)) != 0
+            {
+                continue;
+            }
+            let style = |index| {
+                let mut key = std::ptr::null_mut();
+                (call!(ai_font.IndexTypefaceStyleList(typeface, index, &mut key)) == 0)
+                    .then_some(key)
+            };
+            if !style(0)
+                .and_then(|key| self.family(key))
+                .is_some_and(|name| name.to_lowercase() == family)
+            {
+                continue;
+            }
+            // The closest weight, of the slant asked for first:
+            return (0..styles).filter_map(style).min_by_key(|&key| {
+                let (w, s) = face(&self.style(key).unwrap_or_default());
+                (s != slant, w.abs_diff(weight))
+            });
+        }
+        None
+    }
+
+    fn write_matrix(&self, art: sdk::AIArtHandle, matrix: [f64; 6]) -> Result<(), sdk::ASErr> {
+        let (frame_suite, ate_frame, transform) =
+            (self.frame.suite, self.ate_frame.suite, self.transform.suite);
+        let mut frame = std::ptr::null_mut();
+        check(call!(frame_suite.GetATETextFrame(art, &mut frame)))?;
+        let mut m = sdk::ATETextDOM_FloatMatrix::default();
+        let got = ate!(ate_frame.GetMatrix(frame, &mut m));
+        release!(ate_frame.Release(frame));
+        check(got)?;
+        // Paper.js's y is Illustrator's, negated:
+        let [a, b, c, d, tx, ty] = matrix;
+        let target = [a, -b, -c, d, tx, -ty];
+        let current = [m.a, m.b, m.c, m.d, m.tx, m.ty].map(f64::from);
+        let Some(inverse) = invert(current) else {
+            return Err(sdk::kSPBadParameterError);
+        };
+        let [a, b, c, d, tx, ty] = concat(target, inverse);
+        if [a - 1.0, b, c, d - 1.0, tx, ty]
+            .iter()
+            .all(|n| n.abs() < 1e-9)
+        {
+            return Ok(());
+        }
+        let mut by = sdk::AIRealMatrix { a, b, c, d, tx, ty };
+        check(call!(transform.TransformArt(
+            art,
+            &mut by,
+            1.0,
+            sdk::AITransformArtOptions_kTransformObjects as i32
+        )))
+    }
+}
+
+/// `m` inverted, as `[a, b, c, d, tx, ty]` with `x' = a x + c y + tx`.
+fn invert([a, b, c, d, tx, ty]: [f64; 6]) -> Option<[f64; 6]> {
+    let det = a * d - b * c;
+    (det.abs() > 1e-12).then(|| {
+        [
+            d / det,
+            -b / det,
+            -c / det,
+            a / det,
+            (c * ty - d * tx) / det,
+            (b * tx - a * ty) / det,
+        ]
+    })
+}
+
+/// `q`, then `p`.
+fn concat(p: [f64; 6], q: [f64; 6]) -> [f64; 6] {
+    [
+        p[0] * q[0] + p[2] * q[1],
+        p[1] * q[0] + p[3] * q[1],
+        p[0] * q[2] + p[2] * q[3],
+        p[1] * q[2] + p[3] * q[3],
+        p[0] * q[4] + p[2] * q[5] + p[4],
+        p[1] * q[4] + p[3] * q[5] + p[5],
+    ]
 }
 
 /// A style's CSS weight and slant, from its name: "Bold Italic" is 700 and italic.

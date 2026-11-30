@@ -3,6 +3,7 @@
 //! for an effect's art when its input changes (Go): the script's `onApply()` draws it from the
 //! input art, with the instance's parameters, kept as JSON in its dictionary.
 
+use std::cell::RefCell;
 use std::ffi::CString;
 
 use illustrator_sdk as sdk;
@@ -208,6 +209,41 @@ pub fn edit_parameters(
         set_parameters(suites, message.parameters, &defaults.to_string())?;
     }
     Ok(())
+}
+
+thread_local! {
+    /// The art whose script effects Illustrator asked for while a script ran, which then kept
+    /// their art as it was: they draw again once it's over ([`redraw_deferred`]).
+    static DEFERRED: RefCell<Vec<sdk::AIArtHandle>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Illustrator asked for the effects of `art` while a script ran, which they need.
+pub fn defer(art: sdk::AIArtHandle) {
+    DEFERRED.with_borrow_mut(|deferred| {
+        if !art.is_null() && !deferred.contains(&art) {
+            deferred.push(art);
+        }
+    });
+}
+
+pub fn has_deferred() -> bool {
+    DEFERRED.with_borrow(|deferred| !deferred.is_empty())
+}
+
+/// Has Illustrator draw the effects again that it asked for while a script ran.
+pub fn redraw_deferred(suites: &Suites) {
+    let arts = DEFERRED.with_borrow_mut(std::mem::take);
+    let art_suite = suites.art;
+    for art in arts {
+        // Unless the script removed it meanwhile:
+        // SAFETY: the suite's function, which checks any handle.
+        let is_valid = art_suite
+            .ValidArt
+            .is_some_and(|valid| unsafe { valid(art, 1) } != 0);
+        if is_valid {
+            call!(art_suite.MarkDirty(art, 1));
+        }
+    }
 }
 
 /// Illustrator asks for an effect's art (Go): the script's `onApply()` draws it from the input art,

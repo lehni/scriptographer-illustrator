@@ -3,7 +3,7 @@
 
 use illustrator_sdk as sdk;
 use scriptographer_runtime::{Call, Error, Value, handle, method, truthy};
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 use super::{Bridge, Handle, with_bridge};
 use crate::suites::{Suites, call, check};
@@ -77,7 +77,7 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
     }
     let class = call.get(item, "className")?;
     let class = call.to_string(&class)?;
-    if !["Layer", "Group", "Path", "CompoundPath"].contains(&class.as_str()) {
+    if !["Layer", "Group", "Path", "CompoundPath", "PointText"].contains(&class.as_str()) {
         return Ok(None);
     }
     let Some((order, prep)) = placement(call, item)? else {
@@ -97,7 +97,8 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
     .map_err(|error| sdk_error(error, "keying art"))?;
     call.set(item, "key", &Value::Number(key))?;
     match class.as_str() {
-        "Path" => write_path(call, item, art, true)?,
+        "Path" => write_path(call, item, art, true, true)?,
+        "PointText" => write_text(call, item, art, true, true)?,
         "Group" | "Layer" | "CompoundPath" => {
             for child in children(call, item)? {
                 create(call, &child)?;
@@ -110,7 +111,7 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
     }
     // Its name, visibility, effects and the like, which no other change of it may write:
     write_attributes(call, item, art)?;
-    write_effects(call, item, art, false)?;
+    write_effects(call, item, art)?;
     Ok(Some(art))
 }
 
@@ -169,6 +170,9 @@ fn new_art(
             call!(art_suite.GetFirstArtOfLayer(layer, &mut art)),
             "finding a layer's art",
         )?;
+    } else if class == "PointText" {
+        art = super::text::new_point_text(suites, order, prep)
+            .map_err(|error| sdk_error(error, "making text"))?;
     } else {
         let kind = match class {
             "Group" => sdk::AIArtType_kGroupArt,
@@ -206,18 +210,23 @@ fn update(
                 }
                 _ => false,
             };
-            write_path(call, item, art, style && !in_compound)?;
+            write_path(call, item, art, geometry, style && !in_compound)?;
         }
         "CompoundPath" if style => write_compound_style(call, item, art)?,
+        "PointText" | "AreaText" | "PathText" => write_text(
+            call,
+            item,
+            art,
+            flags & (change::CONTENT | change::STYLE | change::STROKE) != 0,
+            flags & change::MATRIX != 0,
+        )?,
         _ => {}
     }
     if flags & change::ATTRIBUTE != 0 {
         write_attributes(call, item, art)?;
     }
-    if flags & change::ATTRIBUTE != 0 || style {
-        // Writing a path's paint has Illustrator draw its effects while the script still runs,
-        // which leaves them without their scripts: they draw again once it's over.
-        write_effects(call, item, art, style)?;
+    if flags & change::ATTRIBUTE != 0 {
+        write_effects(call, item, art)?;
     }
     if (flags & change::INSERTION != 0 || reordered)
         && class != "Layer"
@@ -237,11 +246,12 @@ fn write_path(
     call: &mut dyn Call<Handle>,
     item: &Handle,
     art: sdk::AIArtHandle,
+    with_geometry: bool,
     with_style: bool,
 ) -> Result<(), Error> {
     let json = export(call, item)?;
     with_bridge(call, |bridge| {
-        write_path_props(&bridge.suites, art, &json[1], with_style)
+        write_path_props(&bridge.suites, art, &json[1], with_geometry, with_style)
     })?
 }
 
@@ -262,8 +272,19 @@ fn write_path_props(
     suites: &Suites,
     art: sdk::AIArtHandle,
     props: &Json,
+    with_geometry: bool,
     with_style: bool,
 ) -> Result<(), Error> {
+    if with_geometry {
+        write_segments(suites, art, props)?;
+    }
+    if with_style {
+        write_style(suites, art, props)?;
+    }
+    Ok(())
+}
+
+fn write_segments(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(), Error> {
     let path_suite = suites.path;
     let segments = props["segments"]
         .as_array()
@@ -286,11 +307,7 @@ fn write_path_props(
     sdk_result(
         call!(path_suite.SetPathClosed(art, closed as _)),
         "closing a path",
-    )?;
-    if with_style {
-        write_style(suites, art, props)?;
-    }
-    Ok(())
+    )
 }
 
 /// Writes the paint of a compound path's Paper.js `props` to the paths of its `art`.
@@ -325,7 +342,7 @@ pub fn build(
     };
     let art = new_art(suites, kind, order, prep)?;
     if kind == "Path" {
-        write_path_props(suites, art, props, true)?;
+        write_path_props(suites, art, props, true, true)?;
     } else {
         // Bottom first, each on top of the ones before it:
         for child in props["children"].as_array().into_iter().flatten() {
@@ -363,6 +380,93 @@ fn segment(json: &Json) -> Option<sdk::AIPathSegment> {
     })
 }
 
+/// Writes the text of `item` to its `art`: its content with its runs' styles, and its matrix.
+fn write_text(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    art: sdk::AIArtHandle,
+    content: bool,
+    matrix: bool,
+) -> Result<(), Error> {
+    if content {
+        let text = call.get(item, "content")?;
+        let text = call.to_string(&text)?;
+        let mut runs = Vec::new();
+        let list = handle(call.get(item, "runs")?, "runs")?;
+        let length = call.get(&list, "length")?;
+        for index in 0..call.to_number(&length)? as usize {
+            let range = handle(call.get(&list, &index.to_string())?, "run")?;
+            let run = handle(method(call, &range, "toJSON", &[])?, "run")?;
+            runs.push(run_json(call, &run)?);
+        }
+        with_bridge(call, |bridge| {
+            super::text::write_content(&bridge.suites, art, &text, &runs)
+                .map_err(|error| sdk_error(error, "writing text"))
+        })??;
+    }
+    if matrix {
+        let values = call.get(item, "matrix")?;
+        let values = handle(call.get(&handle(values, "matrix")?, "values")?, "values")?;
+        let mut m = [0.0; 6];
+        for (index, value) in m.iter_mut().enumerate() {
+            let number = call.get(&values, &index.to_string())?;
+            *value = call.to_number(&number)?;
+        }
+        with_bridge(call, |bridge| {
+            super::text::write_matrix(&bridge.suites, art, m)
+                .map_err(|error| sdk_error(error, "moving text"))
+        })??;
+    }
+    Ok(())
+}
+
+/// A run as `TextRange.toJSON()` gives it, with the properties the text engine writes.
+fn run_json(call: &mut dyn Call<Handle>, run: &Handle) -> Result<Json, Error> {
+    const KEYS: [&str; 12] = [
+        "start",
+        "end",
+        "fontFamily",
+        "fontWeight",
+        "fontStyle",
+        "fontSize",
+        "lineHeight",
+        "letterTracking",
+        "baselineShift",
+        "fillColor",
+        "strokeColor",
+        "strokeWidth",
+    ];
+    let mut json = serde_json::Map::new();
+    for key in KEYS {
+        let value = call.get(run, key)?;
+        if !matches!(value, Value::Undefined) {
+            json.insert(key.into(), plain(call, &value)?);
+        }
+    }
+    Ok(Json::Object(json))
+}
+
+/// A primitive or an array of them, as serialized styles are, as JSON.
+fn plain(call: &mut dyn Call<Handle>, value: &Value<Handle>) -> Result<Json, Error> {
+    Ok(match value {
+        Value::Number(number) => {
+            serde_json::Number::from_f64(*number).map_or(Json::Null, Json::Number)
+        }
+        Value::String(string) => Json::String(string.clone()),
+        Value::Bool(bool) => Json::Bool(*bool),
+        Value::Js(array) => {
+            let length = call.get(array, "length")?;
+            let mut items = Vec::new();
+            for index in 0..call.to_number(&length)? as usize {
+                let item = call.get(array, &index.to_string())?;
+                items.push(plain(call, &item)?);
+            }
+            Json::Array(items)
+        }
+        _ => Json::Null,
+    })
+}
+
 /// Writes Paper.js's style properties in `props` to the path `art`.
 fn write_style(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(), Error> {
     let style_suite = suites.path_style;
@@ -372,6 +476,7 @@ fn write_style(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(
         call!(style_suite.GetPathStyle(art, &mut style, &mut has_advanced_fill)),
         "reading a style",
     )?;
+    let before = paint(&style);
     let fill = color(&props["fillColor"]);
     style.fillPaint = fill.is_some() as _;
     if let Some(fill) = fill {
@@ -407,18 +512,41 @@ fn write_style(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(
     stroke.dash.array = [0.0; 6];
     stroke.dash.array[..dashes.len()].copy_from_slice(&dashes);
     stroke.dash.offset = props["dashOffset"].as_f64().unwrap_or(0.0) as f32;
+    // Only a change: setting it gives the art a new style, whose effects draw again.
+    if paint(&style) == before {
+        return Ok(());
+    }
     sdk_result(
         call!(style_suite.SetPathStyle(art, &style)),
         "writing a style",
     )
 }
 
+/// What of `style` Paper.js writes, to compare.
+fn paint(style: &sdk::AIPathStyle) -> Json {
+    let (fill, stroke) = (&style.fill, &style.stroke);
+    json!([
+        (style.fillPaint != 0).then(|| super::read::color(&fill.color)),
+        (style.strokePaint != 0).then(|| super::read::color(&stroke.color)),
+        stroke.width,
+        stroke.cap,
+        stroke.join,
+        stroke.miterLimit,
+        &stroke.dash.array[..stroke.dash.length.clamp(0, 6) as usize],
+        stroke.dash.offset,
+    ])
+}
+
 /// A colour as Paper.js writes it: RGB components, or its type and components (`["gray", 0.5]`).
-fn color(json: &Json) -> Option<sdk::AIColor> {
-    let values = json.as_array()?;
+pub(super) fn color(json: &Json) -> Option<sdk::AIColor> {
+    let mut values = json.as_array()?.as_slice();
+    // Outside a dictionary, Paper.js names the class first:
+    if values.first().and_then(Json::as_str) == Some("Color") {
+        values = &values[1..];
+    }
     let (kind, components) = match values.first()? {
         Json::String(kind) => (kind.as_str(), &values[1..]),
-        _ => ("rgb", &values[..]),
+        _ => ("rgb", values),
     };
     let number = |index: usize| components.get(index).and_then(Json::as_f64);
     let mut color = sdk::AIColor::default();
@@ -480,21 +608,19 @@ fn write_attributes(
     })?
 }
 
-/// Gives `art` the effects of `item`, when they differ or `again`: setting them makes Illustrator
-/// draw them again, which runs the scripts' effects, once the script's run is over
+/// Gives `art` the effects of `item`, when they differ: setting them makes Illustrator draw them
+/// again, which runs the scripts' effects, once the script's run is over
 /// (`Bridge::pending_effects`).
 fn write_effects(
     call: &mut dyn Call<Handle>,
     item: &Handle,
     art: sdk::AIArtHandle,
-    again: bool,
 ) -> Result<(), Error> {
     let effects = effects(call, item)?;
     with_bridge(call, |bridge| {
-        if (again && !effects.is_empty())
-            || crate::effects::art_effects(&bridge.suites, art)
-                .map_err(|error| sdk_error(error, "reading effects"))?
-                != effects
+        if crate::effects::art_effects(&bridge.suites, art)
+            .map_err(|error| sdk_error(error, "reading effects"))?
+            != effects
         {
             bridge.pending_effects.push((art, effects));
         }

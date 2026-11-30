@@ -48,9 +48,10 @@ pub fn run(root: &Path, only: Option<&str>) -> Result<(), String> {
             .unwrap_or_default();
         let source = fs::read_to_string(file)
             .map_err(|error| format!("reading {}: {error}", file.display()))?;
-        control.call(json!({ "method": "newDocument" }))?;
+        // Each test in an RGB document of its own, closed without saving:
+        jsx("app.documents.add(DocumentColorSpace.RGB); 'ok'")?;
         let result = run_test(&mut control, &source);
-        control.call(json!({ "method": "closeDocument" }))?;
+        jsx("app.activeDocument.close(SaveOptions.DONOTSAVECHANGES); 'ok'")?;
         match result {
             Ok(()) => println!("ok   {name}"),
             Err(error) => {
@@ -86,6 +87,36 @@ fn run_test(control: &mut Control, source: &str) -> Result<(), String> {
                 }
             }
             "jsx" => last = jsx(&block)?,
+            // One event a line: `down 10 20`, `drag 30 40 shift`, `select`:
+            "tool" => {
+                let mut output = Vec::new();
+                for line in block.lines().filter(|line| !line.trim().is_empty()) {
+                    let mut words = line.split_whitespace();
+                    let event = words.next().unwrap_or_default();
+                    let words: Vec<&str> = words.collect();
+                    let point: Vec<f64> = words.iter().filter_map(|w| w.parse().ok()).collect();
+                    let modifiers: Vec<&str> = words
+                        .iter()
+                        .copied()
+                        .filter(|w| w.parse::<f64>().is_err())
+                        .collect();
+                    let result = control.call(json!({
+                        "method": "tool",
+                        "event": event,
+                        "point": point,
+                        "modifiers": modifiers,
+                    }))?;
+                    if let Value::String(printed) = result
+                        && !printed.is_empty()
+                    {
+                        output.push(printed);
+                    }
+                }
+                last = output.join("\n");
+                if let Some(error) = last.lines().find(|line| line.starts_with("Error:")) {
+                    return Err(error.to_owned());
+                }
+            }
             "expect" => {
                 if last.trim() != block.trim() {
                     return Err(format!(
@@ -114,11 +145,7 @@ impl Control {
         if let Ok(stream) = TcpStream::connect(address) {
             return Self::new(stream);
         }
-        let running = Command::new("pgrep")
-            .args(["-f", "MacOS/Adobe Illustrator$"])
-            .output()
-            .is_ok_and(|output| output.status.success());
-        if running {
+        if is_running() {
             return Err(format!(
                 "Illustrator runs without the control channel: quit it, and this starts it with SCRIPTOGRAPHER_CONTROL={PORT}"
             ));
@@ -175,8 +202,20 @@ fn blocks(source: &str) -> Vec<(&str, String)> {
     blocks
 }
 
-/// Runs ExtendScript in Illustrator, and returns what it gives.
+fn is_running() -> bool {
+    Command::new("pgrep")
+        .args(["-f", "MacOS/Adobe Illustrator$"])
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// Runs ExtendScript in Illustrator, and returns what it gives. Never starts Illustrator, which
+/// would come up in front without the control channel: AppleScript starts it to read its
+/// commands, so whether it runs is asked first.
 fn jsx(code: &str) -> Result<String, String> {
+    if !is_running() {
+        return Err("Illustrator isn't running anymore".into());
+    }
     let script = format!(
         "tell application id \"com.adobe.illustrator\" to do javascript {}",
         json_string(code)

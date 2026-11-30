@@ -44,7 +44,7 @@ impl PaletteWindow {
         unsafe { window.setReleasedWhenClosed(false) };
         let view = EguiView::new(mtm, frame, ui);
         window.setContentView(Some(&view));
-        let delegate = Delegate::new(mtm, closed);
+        let delegate = Delegate::new(mtm, closed, view.clone());
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         // Where the user last put the palette of this title:
         window.setFrameAutosaveName(&NSString::from_str(&format!(
@@ -62,10 +62,8 @@ impl PaletteWindow {
         std::ptr::eq(Retained::as_ptr(&self.window).cast(), window)
     }
 
-    /// Brings it up, painted: what it painted before it was on screen doesn't show.
     pub fn show(&self) {
         self.window.orderFront(None);
-        self.view.request_repaint(0.0);
     }
 
     pub fn hide(&self) {
@@ -100,11 +98,16 @@ impl Drop for PaletteWindow {
     }
 }
 
+struct DelegateIvars {
+    closed: fn(*const c_void),
+    view: Retained<EguiView>,
+}
+
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "ScriptographerPaletteDelegate"]
-    #[ivars = fn(*const c_void)]
+    #[ivars = DelegateIvars]
     struct Delegate;
 
     unsafe impl NSObjectProtocol for Delegate {}
@@ -113,15 +116,26 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, notification: &NSNotification) {
             if let Some(window) = notification.object() {
-                (self.ivars())(Retained::as_ptr(&window).cast());
+                let window = Retained::as_ptr(&window).cast();
+                crate::guarded("closing a palette", || (self.ivars().closed)(window));
             }
+        }
+
+        /// What the view drew before its window was on screen doesn't show: it draws again.
+        #[unsafe(method(windowDidChangeOcclusionState:))]
+        fn window_did_change_occlusion_state(&self, _notification: &NSNotification) {
+            self.ivars().view.request_repaint(0.0);
         }
     }
 );
 
 impl Delegate {
-    fn new(mtm: MainThreadMarker, closed: fn(*const c_void)) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(closed);
+    fn new(
+        mtm: MainThreadMarker,
+        closed: fn(*const c_void),
+        view: Retained<EguiView>,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DelegateIvars { closed, view });
         // SAFETY: NSObject's initializer.
         unsafe { msg_send![super(this), init] }
     }

@@ -105,6 +105,16 @@ pub fn install(
 /// for a document the first time, its loaded items invalidated when the document changed since,
 /// so they read it again but stay the same items. A change of the layers makes a new project.
 pub fn refresh(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<(), Error> {
+    update(runtime, scope, true)
+}
+
+/// Makes the current document's project the active one, as [`refresh`] does, without reading
+/// again what changed in a document the bridge already has a project of.
+pub fn follow_document(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<(), Error> {
+    update(runtime, scope, false)
+}
+
+fn update(runtime: &mut Runtime<V8>, scope: &Scope<Handle>, reload: bool) -> Result<(), Error> {
     let (suites, host) = {
         let host = runtime.host().borrow();
         let bridge = host.bridge::<Bridge>().ok_or_else(no_bridge)?;
@@ -127,8 +137,11 @@ pub fn refresh(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<(), E
     .flatten();
     let paper = runtime.paper().clone();
     let global = runtime.engine().global()?;
+    // Unless it reads again what changed, what changed stays to be read:
+    let is_current = reload || known.as_ref().is_none_or(|(_, changed)| !changed);
     let project = match known {
         Some((project, false)) => project,
+        Some((project, true)) if !reload => project,
         Some((project, true)) if !layers_changed(runtime, &suites, &project)? => {
             invalidate(runtime, &suites, document, &project)?;
             project
@@ -181,7 +194,9 @@ pub fn refresh(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<(), E
     runtime
         .engine()
         .with_call(|call| method(call, &project, "activate", &[]).map(|_| ()))?;
-    mark_current(runtime);
+    if is_current {
+        mark_current(runtime);
+    }
     Ok(())
 }
 

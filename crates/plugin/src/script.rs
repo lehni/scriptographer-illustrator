@@ -71,28 +71,39 @@ impl Script {
         self.finish(result, log);
     }
 
-    /// Sends `event` to the script's tool, at `time` in seconds.
-    pub fn tool_event(&mut self, event: ToolEvent, time: f64, log: &mut Vec<Line>) {
+    /// Sends `event` to the script's tool, at `time` in seconds. Returns whether it prevented the
+    /// default of a key, which then is the tool's alone.
+    pub fn tool_event(&mut self, event: ToolEvent, time: f64, log: &mut Vec<Line>) -> bool {
+        let mut prevented = false;
         let result = match event {
-            // The user may have changed the document meanwhile, with other tools or in another
-            // document:
+            // The user may have changed the document since the last drag, or the tool was away:
+            // drags and moves go on with what the script has.
             ToolEvent::Mouse(kind, point, modifiers) => {
-                bridge::refresh(&mut self.runtime, &self.scope).and_then(|()| {
+                let refreshed = if kind == scriptographer_runtime::MouseEvent::Down {
+                    bridge::refresh(&mut self.runtime, &self.scope)
+                } else {
+                    Ok(())
+                };
+                refreshed.and_then(|()| {
                     self.runtime
                         .mouse_event(&self.scope, kind, point, modifiers, time)
                 })
             }
             ToolEvent::Activate(active) => bridge::refresh(&mut self.runtime, &self.scope)
                 .and_then(|()| self.runtime.activate_tool(&self.scope, active)),
-            ToolEvent::Key(key) => self.runtime.key_event(
-                &self.scope,
-                key.down,
-                &key.key,
-                key.character.as_deref(),
-                key.modifiers,
-            ),
+            ToolEvent::Key(key) => self
+                .runtime
+                .key_event(
+                    &self.scope,
+                    key.down,
+                    &key.key,
+                    key.character.as_deref(),
+                    key.modifiers,
+                )
+                .map(|by_tool| prevented = by_tool),
         };
         self.finish(result, log);
+        prevented
     }
 
     /// Sends what the user did in its palette `id`.
@@ -153,7 +164,7 @@ impl Script {
     /// What its items' draw handlers draw for `view`.
     pub fn draw_overlay(&mut self, view: View) -> Result<Option<Pixels>, Error> {
         // The current document's project, which may not be the one the script last worked on:
-        bridge::refresh(&mut self.runtime, &self.scope)?;
+        bridge::follow_document(&mut self.runtime, &self.scope)?;
         let scope = self.scope.handle().clone();
         let project = self
             .runtime

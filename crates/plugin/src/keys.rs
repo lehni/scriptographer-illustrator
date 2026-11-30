@@ -1,6 +1,7 @@
 //! The canvas's keys for the tool script: Illustrator sends tools no key messages, so while the
 //! Scriptographer tool is active, a local AppKit monitor gives the keys typed on the canvas to the
-//! script, when it handles them. Keys typed in text fields and the panels, and those with Command
+//! script, when it handles them. The keys it prevents the default of are its alone; the others go
+//! on to Illustrator's shortcuts. Keys typed in text fields and the panels, and those with Command
 //! (the menus' shortcuts), stay Illustrator's.
 
 use std::cell::RefCell;
@@ -37,7 +38,7 @@ pub fn start(handle: fn(Key) -> bool) {
     let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
         // SAFETY: AppKit's event, valid while the monitor runs.
         let event_ref = unsafe { event.as_ref() };
-        if is_canvas_key(event_ref) && handle(key(event_ref)) {
+        if is_canvas_key(event_ref) && crate::guarded("a key", || handle(key(event_ref))) {
             return std::ptr::null_mut();
         }
         event.as_ptr()
