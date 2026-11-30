@@ -42,6 +42,7 @@ struct TextSuites {
     chars: OptionalSuite<sdk::ATE_CharFeaturesSuite>,
     paras: OptionalSuite<sdk::ATE_ParaFeaturesSuite>,
     story: OptionalSuite<sdk::ATE_StorySuite>,
+    frames: OptionalSuite<sdk::ATE_TextFramesIteratorSuite>,
     font: OptionalSuite<sdk::ATE_FontSuite>,
     paint: OptionalSuite<sdk::ATE_ApplicationPaintSuite>,
     ai_paint: OptionalSuite<sdk::AIATEPaintSuite>,
@@ -90,6 +91,11 @@ impl TextSuites {
                 sdk::kParaFeaturesSuiteVersion,
             )?,
             story: OptionalSuite::acquire(basic, sdk::kStorySuite, sdk::kStorySuiteVersion)?,
+            frames: OptionalSuite::acquire(
+                basic,
+                sdk::kTextFramesIteratorSuite,
+                sdk::kTextFramesIteratorSuiteVersion,
+            )?,
             font: OptionalSuite::acquire(basic, sdk::kFontSuite, sdk::kFontSuiteVersion)?,
             paint: OptionalSuite::acquire(
                 basic,
@@ -151,7 +157,74 @@ pub fn properties(
     with(suites, |text| text.properties(suites, art, kind)).unwrap_or(Err(crate::suites::MISSING))
 }
 
+/// The frames of the story the text frame `art` is in, in order, when it's linked with others.
+pub fn linked_frames(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+) -> Result<Option<Vec<sdk::AIArtHandle>>, sdk::ASErr> {
+    with(suites, |text| text.linked_frames(art)).unwrap_or(Err(crate::suites::MISSING))
+}
+
+/// The story of the text frame `art` as the properties Paper.js gives a story's items: its runs.
+pub fn story(suites: &Suites, art: sdk::AIArtHandle) -> Result<Json, sdk::ASErr> {
+    with(suites, |text| {
+        let range_suite = text.range.suite;
+        let range = text.story_range(art)?;
+        let runs = text.runs(range);
+        release!(range_suite.Release(range));
+        Ok(json!({ "runs": runs? }))
+    })
+    .unwrap_or(Err(crate::suites::MISSING))
+}
+
 impl TextSuites {
+    fn linked_frames(
+        &self,
+        art: sdk::AIArtHandle,
+    ) -> Result<Option<Vec<sdk::AIArtHandle>>, sdk::ASErr> {
+        let (frame_suite, ate_frame, story_suite, frames_suite) = (
+            self.frame.suite,
+            self.ate_frame.suite,
+            self.story.suite,
+            self.frames.suite,
+        );
+        let mut linked = 0;
+        check(call!(frame_suite.PartOfLinkedText(art, &mut linked)))?;
+        if linked == 0 {
+            return Ok(None);
+        }
+        let mut frame = std::ptr::null_mut();
+        check(call!(frame_suite.GetATETextFrame(art, &mut frame)))?;
+        let mut story = std::ptr::null_mut();
+        let got = check(ate!(ate_frame.GetStory(frame, &mut story)));
+        release!(ate_frame.Release(frame));
+        got?;
+        let mut iterator = std::ptr::null_mut();
+        let got = check(ate!(
+            story_suite.GetTextFramesIterator(story, &mut iterator)
+        ));
+        release!(story_suite.Release(story));
+        got?;
+        let mut arts = Vec::new();
+        loop {
+            let mut more = 0;
+            if ate!(frames_suite.IsNotDone(iterator, &mut more)) != 0 || more == 0 {
+                break;
+            }
+            let mut frame = std::ptr::null_mut();
+            if ate!(frames_suite.Item(iterator, &mut frame)) == 0 {
+                let mut art = std::ptr::null_mut();
+                if call!(frame_suite.GetAITextFrame(frame, &mut art)) == 0 {
+                    arts.push(art);
+                }
+                release!(ate_frame.Release(frame));
+            }
+            ate!(frames_suite.Next(iterator));
+        }
+        release!(frames_suite.Release(iterator));
+        Ok(Some(arts))
+    }
+
     fn properties(
         &self,
         suites: &Suites,
@@ -177,6 +250,9 @@ impl TextSuites {
         release!(ate_frame.Release(frame));
         check(got)?;
         props.insert("matrix".into(), json!([m.a, -m.b, -m.c, m.d, m.tx, -m.ty]));
+        if kind == super::read::AREA_TEXT {
+            self.read_layout(art, &mut props)?;
+        }
         if kind != super::read::POINT_TEXT {
             let mut path = std::ptr::null_mut();
             check(call!(frame_suite.GetPathObject(art, &mut path)))?;
@@ -191,6 +267,48 @@ impl TextSuites {
         release!(range_suite.Release(range));
         props.insert("runs".into(), Json::Array(runs?));
         Ok(props)
+    }
+
+    /// The layout of the area text `art`, those of its properties that aren't Paper.js's defaults.
+    fn read_layout(
+        &self,
+        art: sdk::AIArtHandle,
+        props: &mut Map<String, Json>,
+    ) -> Result<(), sdk::ASErr> {
+        let (frame_suite, ate_frame) = (self.frame.suite, self.ate_frame.suite);
+        let mut frame = std::ptr::null_mut();
+        check(call!(frame_suite.GetATETextFrame(art, &mut frame)))?;
+        let (mut columns, mut rows, mut gutter, mut inset, mut align) =
+            (1, 1, 18.0, 0.0, sdk::ATE_FrameAlignment_kTopAlignment);
+        let read = check(ate!(ate_frame.GetColumnCount(frame, &mut columns)))
+            .and_then(|()| check(ate!(ate_frame.GetRowCount(frame, &mut rows))))
+            .and_then(|()| check(ate!(ate_frame.GetColumnGutter(frame, &mut gutter))))
+            .and_then(|()| check(ate!(ate_frame.GetSpacing(frame, &mut inset))))
+            .and_then(|()| check(ate!(ate_frame.GetFrameAlignment(frame, &mut align))));
+        release!(ate_frame.Release(frame));
+        read?;
+        if columns != 1 {
+            props.insert("columns".into(), json!(columns));
+        }
+        if rows != 1 {
+            props.insert("rows".into(), json!(rows));
+        }
+        if (gutter - 18.0).abs() > f32::EPSILON {
+            props.insert("gutter".into(), json!(gutter));
+        }
+        if inset != 0.0 {
+            props.insert("inset".into(), json!(inset));
+        }
+        let align = match align {
+            sdk::ATE_FrameAlignment_kCenterAlignment => Some("center"),
+            sdk::ATE_FrameAlignment_kBottomAlignment => Some("bottom"),
+            sdk::ATE_FrameAlignment_kJustifyAlignment => Some("justify"),
+            _ => None,
+        };
+        if let Some(align) = align {
+            props.insert("verticalAlign".into(), json!(align));
+        }
+        Ok(())
     }
 
     /// The runs of `range`, each its content and its character style.

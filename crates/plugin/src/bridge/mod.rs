@@ -57,9 +57,10 @@ pub fn install(
     effects: Rc<RefCell<crate::effects::Registry>>,
     script: u64,
 ) -> Result<(), Error> {
-    let functions: [(&str, scriptographer_runtime::HostFunction<Handle>); 6] = [
+    let functions: [(&str, scriptographer_runtime::HostFunction<Handle>); 7] = [
         ("getChildren", get_children),
         ("getContent", get_content),
+        ("getStory", get_story),
         ("getBounds", get_bounds),
         ("getAncestorKeys", get_ancestor_keys),
         ("getDefinition", get_definition),
@@ -488,8 +489,39 @@ fn get_content(
 ) -> Result<Value<Handle>, Error> {
     let art = art_arg(call, this, args, "getContent")?
         .ok_or_else(|| Error::Script("getContent: no key".into()))?;
-    let json = with_bridge(call, |bridge| read::with_effects(&bridge.suites, art))?
-        .map_err(sdk_error("getContent"))?;
+    let json = with_bridge(call, |bridge| {
+        let suites = &bridge.suites;
+        let mut json = read::with_effects(suites, art)?;
+        // A frame of linked text has its story apart, which `getStory()` gives once for them all,
+        // and the keys of the frames it's linked with:
+        if let Some(props) = json.get_mut(1).and_then(serde_json::Value::as_object_mut)
+            && props.contains_key("runs")
+            && let Some(frames) = text::linked_frames(suites, art)?
+            && let Some(keys) = bridge.current_keys()
+        {
+            let linked = frames
+                .into_iter()
+                .map(|frame| keys.key(frame))
+                .collect::<Result<Vec<_>, _>>()?;
+            props.remove("runs");
+            props.insert("linked".into(), serde_json::json!(linked));
+        }
+        Ok(json)
+    })?
+    .map_err(sdk_error("getContent"))?;
+    Ok(Value::String(json.to_string()))
+}
+
+/// `host.getStory(key)`: the story of the linked text frame `key`, once for all its frames.
+fn get_story(
+    call: &mut dyn Call<Handle>,
+    this: &Value<Handle>,
+    args: &[Value<Handle>],
+) -> Result<Value<Handle>, Error> {
+    let art = art_arg(call, this, args, "getStory")?
+        .ok_or_else(|| Error::Script("getStory: no key".into()))?;
+    let json = with_bridge(call, |bridge| text::story(&bridge.suites, art))?
+        .map_err(sdk_error("getStory"))?;
     Ok(Value::String(json.to_string()))
 }
 
