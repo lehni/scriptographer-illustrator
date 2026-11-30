@@ -224,6 +224,7 @@ pub fn go(
     let Some(input) = read::tree(suites, message.art)? else {
         return Ok(());
     };
+    let input = unwrapped(input);
     let output = console
         .apply_effect(owner, &kind, &parameters, &input)
         .and_then(|output| {
@@ -410,6 +411,18 @@ impl Drop for Parser<'_> {
     fn drop(&mut self) {
         let parser_suite = self.suites.art_style_parser;
         call!(parser_suite.DisposeParser(self.parser));
+    }
+}
+
+/// The art an effect's script gets: Illustrator gives an effect the art its own paint made, in a
+/// group even for a single path, where scripts get the item itself.
+fn unwrapped(mut art: Json) -> Json {
+    loop {
+        let only = match art.get(1).and_then(|props| props["children"].as_array()) {
+            Some(children) if art[0] == "Group" && children.len() == 1 => children[0].clone(),
+            _ => return art,
+        };
+        art = only;
     }
 }
 

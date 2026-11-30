@@ -118,17 +118,23 @@ impl Overlay {
         self.drawn_for.as_ref() == Some(view)
     }
 
-    /// Shows `pixels`, what the scripts' draw handlers drew for `view`.
-    pub fn set(&mut self, view: View, pixels: Vec<Pixels>) {
+    /// Keeps `pixels`, what the scripts' draw handlers drew for `view`. Returns whether what shows
+    /// changed, for [`Overlay::invalidate`].
+    pub fn set(&mut self, view: View, pixels: Vec<Pixels>) -> bool {
         let had = !self.drawn.is_empty();
         self.drawn_for = Some(view);
         self.drawn = pixels
             .iter()
             .filter_map(|pixels| encode(view, pixels))
             .collect();
-        if self.drawn.is_empty() && !had {
+        had || !self.drawn.is_empty()
+    }
+
+    /// Has Illustrator draw the overlay again, which it may do right away.
+    pub fn invalidate(&self) {
+        let Some(view) = self.drawn_for else {
             return;
-        }
+        };
         let annotator_suite = self.annotator.suite;
         let all = sdk::AIRect {
             left: 0,

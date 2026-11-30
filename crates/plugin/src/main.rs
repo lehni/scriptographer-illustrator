@@ -47,8 +47,8 @@ struct Plugin {
     _ticker: Option<suites::OptionalSuite<sdk::AITimerSuite>>,
     /// The script's palettes, as panels.
     palettes: palettes::Palettes,
-    /// The overlay's annotator, added at startup, until the console takes it.
-    overlay: Option<overlay::Overlay>,
+    /// The overlay's annotator, added at startup, which shows what the scripts draw.
+    overlay: Option<Rc<RefCell<overlay::Overlay>>>,
     /// The control channel, when Illustrator started with one.
     control: Option<control::Control>,
     /// The console, which runs the scripts, Scriptographer's tool and the effects.
@@ -174,13 +174,7 @@ fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sd
         // SAFETY: annotation messages come with an annotator message.
         let message =
             unsafe { &*(data as *const sdk::SPMessageData).cast::<sdk::AIAnnotatorMessage>() };
-        let console =
-            PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));
-        if let Some(console) = console
-            && let Ok(mut console) = console.try_borrow_mut()
-        {
-            console.draw_annotation(message);
-        }
+        draw_overlay(message);
     }
     if caller == sdk::kCallerAITimer && selector == sdk::kSelectorAIGoTimer {
         tick();
@@ -248,7 +242,8 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             _ticker: ticker,
             panels: Vec::new(),
             palettes: palettes::Palettes::default(),
-            overlay: overlay::Overlay::add(plugin, &suites),
+            overlay: overlay::Overlay::add(plugin, &suites)
+                .map(|overlay| Rc::new(RefCell::new(overlay))),
             control,
             console: None,
         })
@@ -271,7 +266,7 @@ fn create_panels() -> Result<(), sdk::ASErr> {
         };
         let (suites, plugin) = (*suites, *plugin);
         let made =
-            Console::new(suites, plugin, overlay.take()).map(|made| Rc::new(RefCell::new(made)));
+            Console::new(suites, plugin, overlay.clone()).map(|made| Rc::new(RefCell::new(made)));
         let shown = made
             .as_ref()
             .map(Rc::clone)
@@ -511,6 +506,30 @@ fn live_effect(selector: &CStr, message: *mut c_void) -> Result<(), sdk::ASErr> 
     drop(console);
     after_console();
     Ok(())
+}
+
+/// Draws what the scripts' draw handlers drew, drawn again first when the view changed and no
+/// script runs; while one does, what they last drew shows.
+fn draw_overlay(message: &sdk::AIAnnotatorMessage) {
+    let Some((overlay, console)) = PLUGIN.with_borrow(|state| {
+        let plugin = state.as_ref()?;
+        Some((plugin.overlay.clone()?, plugin.console.clone()))
+    }) else {
+        return;
+    };
+    let stale = overlay
+        .borrow()
+        .view()
+        .is_some_and(|view| !overlay.borrow().is_drawn_for(&view));
+    if stale
+        && let Some(console) = console
+        && let Ok(mut console) = console.try_borrow_mut()
+    {
+        console.redraw_overlay();
+    }
+    if let Ok(overlay) = overlay.try_borrow() {
+        overlay.draw(message);
+    }
 }
 
 /// Answers the control channel's requests.

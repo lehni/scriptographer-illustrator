@@ -34,8 +34,9 @@ pub struct Console {
     tool: Option<u64>,
     /// The scripts that ended since the host last asked, whose palettes close.
     ended: Vec<u64>,
-    /// What the items' draw handlers draw over the artwork, when Illustrator can show it.
-    overlay: Option<Overlay>,
+    /// What the items' draw handlers draw over the artwork, when Illustrator can show it, shared
+    /// with Illustrator's draw requests, which may come while the console runs.
+    overlay: Option<Rc<RefCell<Overlay>>>,
     input: String,
     /// The field's height in lines, which the divider under it sets.
     input_lines: usize,
@@ -62,7 +63,7 @@ impl Console {
     pub fn new(
         suites: Suites,
         plugin: sdk::SPPluginRef,
-        overlay: Option<Overlay>,
+        overlay: Option<Rc<RefCell<Overlay>>>,
     ) -> Result<Self, Error> {
         let effects = Rc::new(RefCell::new(Registry::default()));
         let console = Script::new(0, None, suites, plugin, effects.clone())?;
@@ -266,8 +267,11 @@ impl Console {
     }
 
     /// Draws the scripts' draw handlers again for the current view.
-    fn redraw_overlay(&mut self) {
-        let Some(view) = self.overlay.as_ref().and_then(Overlay::view) else {
+    pub fn redraw_overlay(&mut self) {
+        let Some(overlay) = self.overlay.clone() else {
+            return;
+        };
+        let Some(view) = overlay.try_borrow().ok().and_then(|overlay| overlay.view()) else {
             return;
         };
         let mut drawn = Vec::new();
@@ -277,23 +281,9 @@ impl Console {
                 Err(error) => self.lines.push(Line::Error(error.to_string())),
             }
         }
-        if let Some(overlay) = &mut self.overlay {
-            overlay.set(view, drawn);
-        }
-    }
-
-    /// Draws the overlay for Illustrator's annotation message, drawn again when the view changed.
-    pub fn draw_annotation(&mut self, message: &sdk::AIAnnotatorMessage) {
-        if let Some(view) = self.overlay.as_ref().and_then(Overlay::view)
-            && !self
-                .overlay
-                .as_ref()
-                .is_some_and(|overlay| overlay.is_drawn_for(&view))
-        {
-            self.redraw_overlay();
-        }
-        if let Some(overlay) = &self.overlay {
-            overlay.draw(message);
+        let changed = overlay.borrow_mut().set(view, drawn);
+        if changed {
+            overlay.borrow().invalidate();
         }
     }
 
