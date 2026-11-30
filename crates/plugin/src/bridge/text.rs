@@ -40,6 +40,8 @@ struct TextSuites {
     range: OptionalSuite<sdk::ATE_TextRangeSuite>,
     runs: OptionalSuite<sdk::ATE_TextRunsIteratorSuite>,
     chars: OptionalSuite<sdk::ATE_CharFeaturesSuite>,
+    paras: OptionalSuite<sdk::ATE_ParaFeaturesSuite>,
+    story: OptionalSuite<sdk::ATE_StorySuite>,
     font: OptionalSuite<sdk::ATE_FontSuite>,
     paint: OptionalSuite<sdk::ATE_ApplicationPaintSuite>,
     ai_paint: OptionalSuite<sdk::AIATEPaintSuite>,
@@ -82,6 +84,12 @@ impl TextSuites {
                 sdk::kCharFeaturesSuite,
                 sdk::kCharFeaturesSuiteVersion,
             )?,
+            paras: OptionalSuite::acquire(
+                basic,
+                sdk::kParaFeaturesSuite,
+                sdk::kParaFeaturesSuiteVersion,
+            )?,
+            story: OptionalSuite::acquire(basic, sdk::kStorySuite, sdk::kStorySuiteVersion)?,
             font: OptionalSuite::acquire(basic, sdk::kFontSuite, sdk::kFontSuiteVersion)?,
             paint: OptionalSuite::acquire(
                 basic,
@@ -390,16 +398,101 @@ pub fn new_point_text(
     .unwrap_or(Err(crate::suites::MISSING))
 }
 
+/// New area text (`in_path`) or text on a path, in or along `path`, which becomes the frame's
+/// path, and placed above where it was.
+pub fn new_path_text(
+    suites: &Suites,
+    path: sdk::AIArtHandle,
+    in_path: bool,
+) -> Result<sdk::AIArtHandle, sdk::ASErr> {
+    with(suites, |text| {
+        let frame_suite = text.frame.suite;
+        let (order, orient) = (
+            sdk::AIPaintOrder_kPlaceAbove as i16,
+            sdk::AITextOrientation_kHorizontalTextOrientation,
+        );
+        let mut art = std::ptr::null_mut();
+        check(if in_path {
+            call!(frame_suite.NewInPathText(
+                order,
+                path,
+                orient,
+                path,
+                std::ptr::null_mut(),
+                0,
+                &mut art
+            ))
+        } else {
+            // An end before the start is the path's end:
+            call!(frame_suite.NewOnPathText(
+                order,
+                path,
+                orient,
+                path,
+                0.0,
+                -1.0,
+                std::ptr::null_mut(),
+                0,
+                &mut art
+            ))
+        })?;
+        Ok(art)
+    })
+    .unwrap_or(Err(crate::suites::MISSING))
+}
+
+/// The path of the area text or text on a path `art`.
+pub fn path_object(suites: &Suites, art: sdk::AIArtHandle) -> Result<sdk::AIArtHandle, sdk::ASErr> {
+    with(suites, |text| {
+        let frame_suite = text.frame.suite;
+        let mut path = std::ptr::null_mut();
+        check(call!(frame_suite.GetPathObject(art, &mut path)))?;
+        Ok(path)
+    })
+    .unwrap_or(Err(crate::suites::MISSING))
+}
+
+/// Links the text frame `next` after `base`, so its story flows on into it, unless it does.
+pub fn link(
+    suites: &Suites,
+    base: sdk::AIArtHandle,
+    next: sdk::AIArtHandle,
+) -> Result<(), sdk::ASErr> {
+    with(suites, |text| {
+        if text.same_story(base, next)? {
+            return Ok(());
+        }
+        let frame_suite = text.frame.suite;
+        check(call!(frame_suite.Link(base, next)))
+    })
+    .unwrap_or(Err(crate::suites::MISSING))
+}
+
+/// Writes the layout of an area text's Paper.js `props`: its `columns`, `rows`, `gutter`,
+/// `inset` and `verticalAlign`.
+pub fn write_layout(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+    props: &Json,
+) -> Result<(), sdk::ASErr> {
+    with(suites, |text| text.write_layout(art, props)).unwrap_or(Err(crate::suites::MISSING))
+}
+
 /// Writes `content` to the text frame `art`, with the character styles of its `runs`, each as
-/// `TextRange.toJSON()` gives it: its `start`, its `end`, and the style properties it sets.
+/// `TextRange.toJSON()` gives it: its `start`, its `end`, and the style properties it sets, and
+/// the paragraph styles of its `paragraphs`, given alike. The content is its story's, which flows
+/// through the frames linked with it.
 pub fn write_content(
     suites: &Suites,
     art: sdk::AIArtHandle,
     content: &str,
     runs: &[Json],
+    paragraphs: &[Json],
 ) -> Result<(), sdk::ASErr> {
-    with(suites, |text| text.write_content(art, content, runs))
-        .unwrap_or(Err(crate::suites::MISSING))
+    with(suites, |text| {
+        text.write_content(art, content, runs, paragraphs)
+    })
+    .unwrap_or(Err(crate::suites::MISSING))
 }
 
 /// Moves the text frame `art` to Paper.js's `matrix`.
@@ -417,10 +510,10 @@ impl TextSuites {
         art: sdk::AIArtHandle,
         content: &str,
         runs: &[Json],
+        paragraphs: &[Json],
     ) -> Result<(), sdk::ASErr> {
-        let (frame_suite, range_suite) = (self.frame.suite, self.range.suite);
-        let mut range = std::ptr::null_mut();
-        check(call!(frame_suite.GetATETextRange(art, &mut range)))?;
+        let range_suite = self.range.suite;
+        let range = self.story_range(art)?;
         // Paper.js ends paragraphs with a line feed, Illustrator with a carriage return, which
         // keeps the runs' offsets:
         let units: Vec<u16> = content
@@ -450,11 +543,159 @@ impl TextSuites {
             .and_then(|()| check(ate!(range_suite.SetRange(text, 0, old))))
             .and_then(|()| check(ate!(range_suite.Remove(text))))
             .and_then(|()| check(ate!(range_suite.SetRange(text, 0, length))))
-            .and_then(|()| runs.iter().try_for_each(|run| self.write_run(text, run)));
+            .and_then(|()| runs.iter().try_for_each(|run| self.write_run(text, run)))
+            .and_then(|()| {
+                paragraphs
+                    .iter()
+                    .try_for_each(|paragraph| self.write_paragraph(text, paragraph))
+            });
         if !text.is_null() {
             release!(range_suite.Release(text));
         }
         release!(range_suite.Release(range));
+        written
+    }
+
+    /// The whole text of the story of the frame `art`.
+    fn story_range(&self, art: sdk::AIArtHandle) -> Result<sdk::ATE_TextRangeRef, sdk::ASErr> {
+        let (frame_suite, ate_frame, story_suite) =
+            (self.frame.suite, self.ate_frame.suite, self.story.suite);
+        let mut frame = std::ptr::null_mut();
+        check(call!(frame_suite.GetATETextFrame(art, &mut frame)))?;
+        let mut story = std::ptr::null_mut();
+        let got = check(ate!(ate_frame.GetStory(frame, &mut story)));
+        release!(ate_frame.Release(frame));
+        got?;
+        let mut range = std::ptr::null_mut();
+        let got = check(ate!(
+            story_suite.GetTextRange_ForThisStory(story, &mut range)
+        ));
+        release!(story_suite.Release(story));
+        got.map(|()| range)
+    }
+
+    /// Whether the frames `a` and `b` show the same story.
+    fn same_story(&self, a: sdk::AIArtHandle, b: sdk::AIArtHandle) -> Result<bool, sdk::ASErr> {
+        let (frame_suite, ate_frame, story_suite) =
+            (self.frame.suite, self.ate_frame.suite, self.story.suite);
+        let story = |art| -> Result<sdk::ATE_StoryRef, sdk::ASErr> {
+            let mut frame = std::ptr::null_mut();
+            check(call!(frame_suite.GetATETextFrame(art, &mut frame)))?;
+            let mut story = std::ptr::null_mut();
+            let got = check(ate!(ate_frame.GetStory(frame, &mut story)));
+            release!(ate_frame.Release(frame));
+            got.map(|()| story)
+        };
+        let first = story(a)?;
+        let same = story(b).and_then(|second| {
+            let mut equal = 0;
+            let got = check(ate!(story_suite.IsEqual(first, second, &mut equal)));
+            release!(story_suite.Release(second));
+            got.map(|()| equal != 0)
+        });
+        release!(story_suite.Release(first));
+        same
+    }
+
+    /// Gives the paragraphs of `text` that `paragraph` covers its paragraph style.
+    fn write_paragraph(
+        &self,
+        text: sdk::ATE_TextRangeRef,
+        paragraph: &Json,
+    ) -> Result<(), sdk::ASErr> {
+        let (range_suite, paras) = (self.range.suite, self.paras.suite);
+        let offset = |key: &str| paragraph[key].as_f64().map(|n| n as i32);
+        let (Some(start), Some(end)) = (offset("start"), offset("end")) else {
+            return Ok(());
+        };
+        let mut range = std::ptr::null_mut();
+        check(ate!(range_suite.Clone(text, &mut range)))?;
+        let mut features = std::ptr::null_mut();
+        let written = check(ate!(range_suite.SetRange(range, start, end)))
+            .and_then(|()| check(ate!(paras.Initialize(&mut features))))
+            .and_then(|()| self.write_paragraph_properties(features, paragraph))
+            .and_then(|()| check(ate!(range_suite.SetLocalParaFeatures(range, features))));
+        if !features.is_null() {
+            release!(paras.Release(features));
+        }
+        release!(range_suite.Release(range));
+        written
+    }
+
+    /// Sets the paragraph properties of Paper.js's `props` in `features`, those it has. Paper.js's
+    /// balanced line wrap has no counterpart in Illustrator, whose lines wrap normally.
+    fn write_paragraph_properties(
+        &self,
+        features: sdk::ATE_ParaFeaturesRef,
+        props: &Json,
+    ) -> Result<(), sdk::ASErr> {
+        let paras = self.paras.suite;
+        let side = |value: &Json| match value.as_str() {
+            Some("end" | "right") => sdk::ATE_ParagraphJustification_kRightJustify,
+            Some("center") => sdk::ATE_ParagraphJustification_kCenterJustify,
+            _ => sdk::ATE_ParagraphJustification_kLeftJustify,
+        };
+        if let Some(justification) = props["justification"].as_str() {
+            let value = if justification == "justify" {
+                match props["justificationLast"].as_str() {
+                    Some("justify") => sdk::ATE_ParagraphJustification_kFullJustifyLastLineFull,
+                    Some("center") => sdk::ATE_ParagraphJustification_kFullJustifyLastLineCenter,
+                    Some("end" | "right") => {
+                        sdk::ATE_ParagraphJustification_kFullJustifyLastLineRight
+                    }
+                    _ => sdk::ATE_ParagraphJustification_kFullJustifyLastLineLeft,
+                }
+            } else {
+                side(&props["justification"])
+            };
+            check(ate!(paras.SetJustification(features, value)))?;
+        }
+        let number = |key: &str| props[key].as_f64().map(|n| n as f32);
+        if let Some(indent) = number("indentStart") {
+            check(ate!(paras.SetStartIndent(features, indent)))?;
+        }
+        if let Some(indent) = number("indentEnd") {
+            check(ate!(paras.SetEndIndent(features, indent)))?;
+        }
+        if let Some(indent) = number("indentFirstLine") {
+            check(ate!(paras.SetFirstLineIndent(features, indent)))?;
+        }
+        if let Some(space) = number("spaceBefore") {
+            check(ate!(paras.SetSpaceBefore(features, space)))?;
+        }
+        if let Some(space) = number("spaceAfter") {
+            check(ate!(paras.SetSpaceAfter(features, space)))?;
+        }
+        if let Some(hyphenation) = props["hyphenation"].as_str() {
+            check(ate!(
+                paras.SetAutoHyphenate(features, u8::from(hyphenation == "auto"))
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn write_layout(&self, art: sdk::AIArtHandle, props: &Json) -> Result<(), sdk::ASErr> {
+        let (frame_suite, ate_frame) = (self.frame.suite, self.ate_frame.suite);
+        let mut frame = std::ptr::null_mut();
+        check(call!(frame_suite.GetATETextFrame(art, &mut frame)))?;
+        let count = |key: &str| props[key].as_f64().map_or(1, |n| n.max(1.0) as i32);
+        let gutter = props["gutter"].as_f64().unwrap_or(18.0) as f32;
+        let align = match props["verticalAlign"].as_str() {
+            Some("center" | "middle") => sdk::ATE_FrameAlignment_kCenterAlignment,
+            Some("bottom") => sdk::ATE_FrameAlignment_kBottomAlignment,
+            Some("justify") => sdk::ATE_FrameAlignment_kJustifyAlignment,
+            _ => sdk::ATE_FrameAlignment_kTopAlignment,
+        };
+        let written = check(ate!(ate_frame.SetColumnCount(frame, count("columns"))))
+            .and_then(|()| check(ate!(ate_frame.SetRowCount(frame, count("rows")))))
+            .and_then(|()| check(ate!(ate_frame.SetColumnGutter(frame, gutter))))
+            .and_then(|()| check(ate!(ate_frame.SetRowGutter(frame, gutter))))
+            .and_then(|()| {
+                let inset = props["inset"].as_f64().unwrap_or(0.0) as f32;
+                check(ate!(ate_frame.SetSpacing(frame, inset)))
+            })
+            .and_then(|()| check(ate!(ate_frame.SetFrameAlignment(frame, align))));
+        release!(ate_frame.Release(frame));
         written
     }
 

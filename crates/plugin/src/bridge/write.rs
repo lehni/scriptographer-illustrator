@@ -50,6 +50,18 @@ fn write_item(
     flags: u32,
     reordered: bool,
 ) -> Result<(), Error> {
+    // A text item's text path is part of its frame:
+    if let Value::Js(parent) = call.get(item, "parent")? {
+        let class = call.get(&parent, "className")?;
+        if matches!(call.to_string(&class)?.as_str(), "AreaText" | "PathText") {
+            if let Some(key) = key_of(call, &parent)?
+                && let Some(art) = art_of(call, key)?
+            {
+                write_text(call, &parent, art, false, true)?;
+            }
+            return Ok(());
+        }
+    }
     let is_inserted = truthy(&method(call, item, "isInserted", &[])?);
     let key = key_of(call, item)?;
     let art = match key {
@@ -80,7 +92,17 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
     }
     let class = call.get(item, "className")?;
     let class = call.to_string(&class)?;
-    if !["Layer", "Group", "Path", "CompoundPath", "PointText"].contains(&class.as_str()) {
+    if ![
+        "Layer",
+        "Group",
+        "Path",
+        "CompoundPath",
+        "PointText",
+        "AreaText",
+        "PathText",
+    ]
+    .contains(&class.as_str())
+    {
         return Ok(None);
     }
     let Some((order, prep)) = placement(call, item)? else {
@@ -90,7 +112,11 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
     if let Some(key) = key_of(call, item)? {
         return art_of(call, key);
     }
-    let art = with_bridge(call, |bridge| new_art(&bridge.suites, &class, order, prep))??;
+    let art = if class == "AreaText" || class == "PathText" {
+        new_path_text(call, item, class == "AreaText", order, prep)?
+    } else {
+        with_bridge(call, |bridge| new_art(&bridge.suites, &class, order, prep))??
+    };
     let key = with_bridge(call, |bridge| {
         bridge
             .current_keys()
@@ -102,6 +128,8 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
     match class.as_str() {
         "Path" => write_path(call, item, art, true, true)?,
         "PointText" => write_text(call, item, art, true, true)?,
+        // Their text path is written with them:
+        "AreaText" | "PathText" => write_text(call, item, art, true, false)?,
         "Group" | "Layer" | "CompoundPath" => {
             for child in children(call, item)? {
                 create(call, &child)?;
@@ -190,6 +218,38 @@ fn new_art(
     Ok(art)
 }
 
+/// New area text (`in_path`) or text on a path for the text item `item`, in or along a new path
+/// of its text path.
+fn new_path_text(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    in_path: bool,
+    order: i16,
+    prep: sdk::AIArtHandle,
+) -> Result<sdk::AIArtHandle, Error> {
+    let json = text_path(call, item)?;
+    with_bridge(call, |bridge| {
+        let suites = &bridge.suites;
+        let path = new_art(suites, "Path", order, prep)?;
+        write_path_props(suites, path, &json[1], true, false)?;
+        super::text::new_path_text(suites, path, in_path)
+            .map_err(|error| sdk_error(error, "making text"))
+    })?
+}
+
+/// The text path of the text item `item` as Paper.js JSON, in the document's coordinates: Paper.js
+/// keeps the item's matrix apart, Illustrator's path has it applied.
+fn text_path(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Json, Error> {
+    let path = handle(call.get(item, "textPath")?, "textPath")?;
+    let copy = handle(
+        method(call, &path, "clone", &[Value::Bool(false)])?,
+        "textPath",
+    )?;
+    let matrix = call.get(item, "matrix")?;
+    method(call, &copy, "transform", &[matrix])?;
+    export(call, &copy)
+}
+
 /// Updates the art of `item` for what `flags` say changed.
 fn update(
     call: &mut dyn Call<Handle>,
@@ -221,7 +281,11 @@ fn update(
             item,
             art,
             flags & (change::CONTENT | change::STYLE | change::STROKE) != 0,
-            flags & change::MATRIX != 0,
+            if class == "PointText" {
+                flags & change::MATRIX != 0
+            } else {
+                geometry
+            },
         )?,
         _ => {}
     }
@@ -383,31 +447,39 @@ fn segment(json: &Json) -> Option<sdk::AIPathSegment> {
     })
 }
 
-/// Writes the text of `item` to its `art`: its content with its runs' styles, and its matrix.
+/// Writes the text item `item` to its frame `art`. With `content`, its story's text and styles,
+/// which the first of the items linked in it writes, the others linked after the one before them,
+/// and an area's layout; with `geometry`, its matrix, or the path its text flows in or along.
 fn write_text(
     call: &mut dyn Call<Handle>,
     item: &Handle,
     art: sdk::AIArtHandle,
     content: bool,
-    matrix: bool,
+    geometry: bool,
 ) -> Result<(), Error> {
+    let class = call.get(item, "className")?;
+    let class = call.to_string(&class)?;
     if content {
-        let text = call.get(item, "content")?;
-        let text = call.to_string(&text)?;
-        let mut runs = Vec::new();
-        let list = handle(call.get(item, "runs")?, "runs")?;
-        let length = call.get(&list, "length")?;
-        for index in 0..call.to_number(&length)? as usize {
-            let range = handle(call.get(&list, &index.to_string())?, "run")?;
-            let run = handle(method(call, &range, "toJSON", &[])?, "run")?;
-            runs.push(run_json(call, &run)?);
+        match call.get(item, "previousTextItem")? {
+            Value::Js(previous) => {
+                if let Some(base) = create(call, &previous)? {
+                    with_bridge(call, |bridge| {
+                        super::text::link(&bridge.suites, base, art)
+                            .map_err(|error| sdk_error(error, "linking text"))
+                    })??;
+                }
+            }
+            _ => write_story(call, item, art)?,
         }
-        with_bridge(call, |bridge| {
-            super::text::write_content(&bridge.suites, art, &text, &runs)
-                .map_err(|error| sdk_error(error, "writing text"))
-        })??;
+        if class == "AreaText" {
+            let json = export(call, item)?;
+            with_bridge(call, |bridge| {
+                super::text::write_layout(&bridge.suites, art, &json[1])
+                    .map_err(|error| sdk_error(error, "writing the text's area"))
+            })??;
+        }
     }
-    if matrix {
+    if geometry && class == "PointText" {
         let values = call.get(item, "matrix")?;
         let values = handle(call.get(&handle(values, "matrix")?, "values")?, "values")?;
         let mut m = [0.0; 6];
@@ -419,15 +491,29 @@ fn write_text(
             super::text::write_matrix(&bridge.suites, art, m)
                 .map_err(|error| sdk_error(error, "moving text"))
         })??;
+    } else if geometry {
+        let json = text_path(call, item)?;
+        with_bridge(call, |bridge| {
+            let path = super::text::path_object(&bridge.suites, art)
+                .map_err(|error| sdk_error(error, "finding the text's path"))?;
+            write_path_props(&bridge.suites, path, &json[1], true, false)
+        })??;
     }
     Ok(())
 }
 
-/// A run as `TextRange.toJSON()` gives it, with the properties the text engine writes.
-fn run_json(call: &mut dyn Call<Handle>, run: &Handle) -> Result<Json, Error> {
-    const KEYS: [&str; 12] = [
-        "start",
-        "end",
+/// Writes the story of the text item `item` to its frame `art`: its content, the character styles
+/// of its runs and the paragraph styles of its paragraphs.
+fn write_story(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    art: sdk::AIArtHandle,
+) -> Result<(), Error> {
+    let story = handle(call.get(item, "story")?, "story")?;
+    let text = call.get(&story, "content")?;
+    let text = call.to_string(&text)?;
+    // The style properties the text engine writes, of characters and of paragraphs:
+    const RUN_KEYS: [&str; 10] = [
         "fontFamily",
         "fontWeight",
         "fontStyle",
@@ -439,14 +525,42 @@ fn run_json(call: &mut dyn Call<Handle>, run: &Handle) -> Result<Json, Error> {
         "strokeColor",
         "strokeWidth",
     ];
-    let mut json = serde_json::Map::new();
-    for key in KEYS {
-        let value = call.get(run, key)?;
-        if !matches!(value, Value::Undefined) {
-            json.insert(key.into(), plain(call, &value)?);
+    const PARAGRAPH_KEYS: [&str; 8] = [
+        "justification",
+        "justificationLast",
+        "indentStart",
+        "indentEnd",
+        "indentFirstLine",
+        "spaceBefore",
+        "spaceAfter",
+        "hyphenation",
+    ];
+    let mut ranges = [Vec::new(), Vec::new()];
+    for ((key, keys), list) in [("runs", &RUN_KEYS[..]), ("paragraphs", &PARAGRAPH_KEYS[..])]
+        .into_iter()
+        .zip(&mut ranges)
+    {
+        let items = handle(call.get(&story, key)?, key)?;
+        let length = call.get(&items, "length")?;
+        for index in 0..call.to_number(&length)? as usize {
+            let range = handle(call.get(&items, &index.to_string())?, key)?;
+            // `TextRange.toJSON()`: its start, its end, and the style properties it sets.
+            let json = handle(method(call, &range, "toJSON", &[])?, key)?;
+            let mut props = serde_json::Map::new();
+            for key in ["start", "end"].iter().chain(keys) {
+                let value = call.get(&json, key)?;
+                if !matches!(value, Value::Undefined) {
+                    props.insert((*key).into(), plain(call, &value)?);
+                }
+            }
+            list.push(Json::Object(props));
         }
     }
-    Ok(Json::Object(json))
+    let [runs, paragraphs] = ranges;
+    with_bridge(call, |bridge| {
+        super::text::write_content(&bridge.suites, art, &text, &runs, &paragraphs)
+            .map_err(|error| sdk_error(error, "writing text"))
+    })?
 }
 
 /// A primitive or an array of them, as serialized styles are, as JSON.
