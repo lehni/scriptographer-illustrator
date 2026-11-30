@@ -57,13 +57,16 @@ fn write_item(
         None => None,
     };
     match (is_inserted, key, art) {
-        (false, _, Some(art)) => with_bridge(call, |bridge| {
+        // Only what the script removed loses its art: an item can also leave the project when the
+        // document is read again while another tool replaces its art, and then the art stays.
+        (false, _, Some(art)) if flags & change::INSERTION != 0 => with_bridge(call, |bridge| {
             let art_suite = bridge.suites.art;
             sdk_result(call!(art_suite.DisposeArt(art)), "removing art")
         })??,
         (true, None, _) => create(call, item).map(|_| ())?,
         (true, Some(_), Some(art)) => update(call, item, art, flags, reordered)?,
-        // Removed before it was written, or its art is gone (the user deleted it meanwhile):
+        // Removed before it was written, its art is gone (the user deleted it meanwhile), or it
+        // left the project without the script removing it:
         _ => {}
     }
     Ok(())

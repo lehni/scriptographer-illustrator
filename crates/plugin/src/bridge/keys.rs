@@ -31,7 +31,13 @@ impl Keys {
         check(call!(utils.GetArtUID(art, 1, &mut uid)))?;
         if let Some(&key) = self.by_uid.get(&(uid as usize)) {
             call!(counted.Release(uid.cast()));
-            return Ok(key as f64);
+            // Illustrator can swap the UIDs of two arts (the Direct Selection tool's drag ends so),
+            // and the key is the one whose reference finds the art:
+            if self.art(key as f64) == Some(art) {
+                return Ok(key as f64);
+            }
+            let found = (0..self.entries.len()).find(|&key| self.art(key as f64) == Some(art));
+            return Ok(found.unwrap_or(key) as f64);
         }
         let mut reference = std::ptr::null_mut();
         if let Err(error) = check(call!(utils.NewArtUIDREF(art, &mut reference))) {
