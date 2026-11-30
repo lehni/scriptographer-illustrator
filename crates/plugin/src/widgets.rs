@@ -24,6 +24,7 @@ macro_rules! icons {
 
 static ICONS: &[(&str, &[u8])] = icons![
     "play",
+    "square",
     "file-pen",
     "folder-open",
     "terminal",

@@ -1,39 +1,46 @@
-//! The console: code typed into the panel runs in Scriptographer's runtime, on a project over the
-//! document (the bridge), and its output shows above it.
+//! The console, which runs the scripts: the code typed into its panel in its own script, and each
+//! script run from its file in a runtime of its own (`script.rs`), as in VectorCraft. A script
+//! runs until it has nothing left to do, unless another one starts: then it stops, unless it set
+//! `script.keepAlive` or is the tool script. The Scriptographer tool, the effects, palettes and the
+//! overlay each go to the script they're of; what they all print shows in the console's log.
 
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
 use illustrator_sdk as sdk;
-use scriptographer_runtime::{
-    Engine, Error, Modifiers, MouseEvent, PaletteEvent, Runtime, Scope, Setup, V8, Value,
-    call_bundle, method, object, truthy,
-};
+use scriptographer_runtime::{Error, Modifiers, MouseEvent, PaletteEvent};
 use serde_json::Value as Json;
 
 use egui::{CursorIcon, Sense, vec2};
 
-use crate::bridge;
+use crate::effects::Registry;
 use crate::overlay::Overlay;
-use crate::suites::Suites;
+use crate::script::Script;
+use crate::suites::{AppContext, Suites};
 use crate::theme::Tokens;
 use crate::widgets;
-
-type Handle = <V8 as Engine>::Handle;
 
 pub struct Console {
     suites: Suites,
     plugin: sdk::SPPluginRef,
-    runtime: Runtime<V8>,
-    scope: Scope<Handle>,
-    /// The palettes the script opened or changed since the host last took them.
-    palettes: Vec<Json>,
+    /// The effects the scripts define, shared by their runtimes.
+    effects: Rc<RefCell<Registry>>,
+    /// The console's own script, then those run from files, in the order they started.
+    scripts: Vec<Script>,
+    next_id: u64,
+    /// The script the Scriptographer tool runs: the last one that made a tool.
+    tool: Option<u64>,
+    /// The scripts that ended since the host last asked, whose palettes close.
+    ended: Vec<u64>,
     /// What the items' draw handlers draw over the artwork, when Illustrator can show it.
     overlay: Option<Overlay>,
     input: String,
     /// The field's height in lines, which the divider under it sets.
     input_lines: usize,
     lines: Vec<Line>,
-    /// When the console started, for the time of tool events.
+    /// When the console started: the scripts' clock.
     start: Instant,
 }
 
@@ -45,7 +52,8 @@ pub enum ToolEvent {
     Key(crate::keys::Key),
 }
 
-enum Line {
+/// A line of the log.
+pub enum Line {
     Output(String),
     Error(String),
 }
@@ -56,16 +64,17 @@ impl Console {
         plugin: sdk::SPPluginRef,
         overlay: Option<Overlay>,
     ) -> Result<Self, Error> {
-        let mut runtime = Runtime::<V8>::new()?;
-        let scope = runtime.create_scope(1000.0, 1000.0)?;
-        bridge::install(&mut runtime, suites, plugin)?;
+        let effects = Rc::new(RefCell::new(Registry::default()));
+        let console = Script::new(0, None, suites, plugin, effects.clone())?;
         Ok(Self {
             suites,
             plugin,
-            runtime,
-            scope,
+            effects,
+            scripts: vec![console],
+            next_id: 1,
+            tool: None,
+            ended: Vec::new(),
             overlay,
-            palettes: Vec::new(),
             input: String::new(),
             input_lines: 2,
             lines: Vec::new(),
@@ -73,48 +82,15 @@ impl Console {
         })
     }
 
-    /// Runs the script `file`, as `script.file`, its `localStorage` kept in Scriptographer's
-    /// folder of them. Code typed in the console after it has no file again.
-    pub fn run_file(&mut self, file: &std::path::Path) {
-        let source = match std::fs::read_to_string(file) {
-            Ok(source) => source,
-            Err(error) => {
-                self.lines
-                    .push(Line::Error(format!("{}: {error}", file.display())));
-                return;
-            }
-        };
-        let storage = std::env::var_os("HOME").map(|home| {
-            std::path::PathBuf::from(home)
-                .join("Library/Application Support/Scriptographer/Storage")
-        });
-        let setup = Setup {
-            file: Some(file.to_string_lossy().into_owned()),
-            storage,
-            ..Setup::default()
-        };
-        if let Err(error) = self.runtime.set_script(&setup) {
-            self.lines.push(Line::Error(error.to_string()));
-            return;
-        }
-        // Runs read and change the document, which needs Illustrator's context outside its messages:
-        let _context = crate::suites::AppContext::push(&self.suites, self.plugin);
-        let result = bridge::refresh(&mut self.runtime, &self.scope)
-            .and_then(|()| self.runtime.execute(&self.scope, &source));
-        self.finish(result);
-        if let Err(error) = self.runtime.set_script(&Setup::default()) {
-            self.lines.push(Line::Error(error.to_string()));
-        }
-    }
-
-    /// Runs `source` as the console runs its input: what it printed and how it failed, as shown.
+    /// Runs `source` in the console's script: what it printed and how it failed, as shown.
     pub fn run_source(&mut self, source: &str) -> Vec<String> {
         let start = self.lines.len();
         // Runs read and change the document, which needs Illustrator's context outside its messages:
-        let _context = crate::suites::AppContext::push(&self.suites, self.plugin);
-        let result = bridge::refresh(&mut self.runtime, &self.scope)
-            .and_then(|()| self.runtime.execute(&self.scope, source));
-        self.finish(result);
+        let _context = AppContext::push(&self.suites, self.plugin);
+        if let Some(console) = self.scripts.first_mut() {
+            console.run(source, &mut self.lines);
+        }
+        self.after(0);
         self.lines[start..]
             .iter()
             .map(|line| match line {
@@ -124,121 +100,185 @@ impl Console {
             .collect()
     }
 
-    /// Sends `event` to the script the console last ran, when it made a tool, and writes what it
-    /// changed back.
+    /// Runs the script `path` in a runtime of its own, `script.file` set and its `localStorage`
+    /// kept in Scriptographer's folder of them. It replaces the one that runs the same file, and
+    /// stops the others, unless they keep alive or are the tool script.
+    pub fn run_file(&mut self, path: &Path) {
+        let source = match std::fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(error) => {
+                self.lines
+                    .push(Line::Error(format!("{}: {error}", path.display())));
+                return;
+            }
+        };
+        let tool = self.tool;
+        let (kept, ended) = split(std::mem::take(&mut self.scripts), |script| {
+            script.path.is_none()
+                || (!script.runs(path) && (Some(script.id) == tool || script.keeps_alive()))
+        });
+        self.scripts = kept;
+        self.end(ended);
+        let id = self.next_id;
+        self.next_id += 1;
+        let _context = AppContext::push(&self.suites, self.plugin);
+        match Script::new(
+            id,
+            Some(path.to_path_buf()),
+            self.suites,
+            self.plugin,
+            self.effects.clone(),
+        ) {
+            Ok(mut script) => {
+                script.run(&source, &mut self.lines);
+                self.scripts.push(script);
+            }
+            Err(error) => self.lines.push(Line::Error(error.to_string())),
+        }
+        self.after(id);
+    }
+
+    /// Stops the scripts run from files.
+    pub fn stop(&mut self) {
+        let (kept, ended) = split(std::mem::take(&mut self.scripts), |script| {
+            script.path.is_none()
+        });
+        self.scripts = kept;
+        self.end(ended);
+        self.redraw_overlay();
+    }
+
+    /// The files of the scripts that run.
+    pub fn running(&self) -> Vec<PathBuf> {
+        self.scripts
+            .iter()
+            .filter_map(|script| script.path.clone())
+            .collect()
+    }
+
+    /// The file of the tool script.
+    pub fn tool_path(&self) -> Option<PathBuf> {
+        self.scripts
+            .iter()
+            .find(|script| Some(script.id) == self.tool)?
+            .path
+            .clone()
+    }
+
+    /// After script `id` ran: it's the tool script if it made a tool, and the scripts run from
+    /// files that have nothing left to do end.
+    fn after(&mut self, id: u64) {
+        if let Some(script) = self.scripts.iter_mut().find(|script| script.id == id) {
+            if script.has_tool() {
+                self.tool = Some(id);
+            } else if self.tool == Some(id) {
+                self.tool = None;
+            }
+        }
+        let (kept, ended) = split(std::mem::take(&mut self.scripts), |script| {
+            script.path.is_none() || script.is_running() || script.keeps_alive()
+        });
+        self.scripts = kept;
+        self.end(ended);
+        self.redraw_overlay();
+    }
+
+    /// Lets go of scripts that ended.
+    fn end(&mut self, ended: Vec<Script>) {
+        for script in ended {
+            if self.tool == Some(script.id) {
+                self.tool = None;
+            }
+            self.ended.push(script.id);
+        }
+    }
+
+    /// Sends `event` to the tool script, and writes what it changed back.
     pub fn tool_event(&mut self, event: ToolEvent) {
-        if !self.runtime.has_tool(&self.scope).unwrap_or(false) {
+        let Some(id) = self.tool else {
+            return;
+        };
+        let time = self.start.elapsed().as_secs_f64();
+        if let Some(script) = self.scripts.iter_mut().find(|script| script.id == id) {
+            script.tool_event(event, time, &mut self.lines);
+        }
+        self.after(id);
+    }
+
+    /// Whether the tool script's tool handles keys, which then are its own on the canvas.
+    pub fn handles_keys(&mut self) -> bool {
+        let tool = self.tool;
+        self.scripts
+            .iter_mut()
+            .find(|script| Some(script.id) == tool)
+            .is_some_and(Script::handles_keys)
+    }
+
+    /// Sends what the user did in palette `id` of script `script`, and writes what it changed back.
+    pub fn palette_event(&mut self, (script, id): (u64, u64), event: PaletteEvent) {
+        let _context = AppContext::push(&self.suites, self.plugin);
+        if let Some(found) = self.scripts.iter_mut().find(|found| found.id == script) {
+            found.palette_event(id, event, &mut self.lines);
+        }
+        self.after(script);
+    }
+
+    /// Runs the scripts' timers and frame callbacks that are due.
+    pub fn run_timers(&mut self) {
+        let now = self.start.elapsed().as_secs_f64() * 1000.0;
+        let due: Vec<u64> = self
+            .scripts
+            .iter()
+            .filter(|script| script.is_due(now))
+            .map(|script| script.id)
+            .collect();
+        if due.is_empty() {
             return;
         }
-        let result = match event {
-            ToolEvent::Mouse(kind, point, modifiers) => {
-                let time = self.start.elapsed().as_secs_f64();
-                // The user may have changed the document since the last drag:
-                let refreshed = if kind == MouseEvent::Down {
-                    bridge::refresh(&mut self.runtime, &self.scope)
-                } else {
-                    Ok(())
-                };
-                refreshed.and_then(|()| {
-                    self.runtime
-                        .mouse_event(&self.scope, kind, point, modifiers, time)
-                })
+        let _context = AppContext::push(&self.suites, self.plugin);
+        for id in due {
+            if let Some(script) = self.scripts.iter_mut().find(|script| script.id == id) {
+                script.run_timers(now, &mut self.lines);
             }
-            ToolEvent::Activate(active) => self.runtime.activate_tool(&self.scope, active),
-            ToolEvent::Key(key) => self.runtime.key_event(
-                &self.scope,
-                key.down,
-                &key.key,
-                key.character.as_deref(),
-                key.modifiers,
-            ),
-        };
-        self.finish(result);
+            self.after(id);
+        }
     }
 
-    /// Whether the script's tool handles keys, which then are its own on the canvas.
-    pub fn handles_keys(&mut self) -> bool {
-        let scope = self.scope.handle().clone();
-        self.runtime
-            .engine()
-            .with_call(|call| {
-                let Value::Js(tool) = call.get(&scope, "tool")? else {
-                    return Ok(false);
-                };
-                for kind in ["keydown", "keyup"] {
-                    if truthy(&method(
-                        call,
-                        &tool,
-                        "responds",
-                        &[Value::String(kind.into())],
-                    )?) {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            })
-            .unwrap_or(false)
+    /// The type and default parameters of the live effect `handle`, and the script that defines it.
+    pub fn effect(&self, handle: sdk::AILiveEffectHandle) -> Option<(String, Json, u64)> {
+        self.effects.borrow().effect(handle)
     }
 
-    /// The type and default parameters of the live effect `handle`, while a script defines it.
-    pub fn effect(&self, handle: sdk::AILiveEffectHandle) -> Option<(String, Json)> {
-        bridge::with(&self.runtime, |bridge| bridge.effects.effect(handle)).flatten()
-    }
-
-    /// What the effect `kind` draws of `art` with `parameters` (JSON): Paper.js JSON.
+    /// What script `owner`'s effect `kind` draws of `art` with `parameters` (JSON): Paper.js JSON.
     pub fn apply_effect(
         &mut self,
+        owner: u64,
         kind: &str,
         parameters: &str,
         art: &Json,
     ) -> Result<Json, Error> {
-        bridge::refresh(&mut self.runtime, &self.scope)?;
-        let global = self.runtime.engine().global()?;
-        let scope = self.scope.handle().clone();
-        let output = self.runtime.engine().with_call(|call| {
-            let json = object(call, &global, "JSON")?;
-            let parse = object(call, &json, "parse")?;
-            let parameters = call.call(
-                &parse,
-                &Value::Js(json),
-                &[Value::String(parameters.into())],
-            )?;
-            let args = [
-                Value::Js(scope),
-                Value::String(kind.into()),
-                parameters,
-                Value::String(art.to_string()),
-                Value::Null,
-            ];
-            call_bundle(call, "applyEffect", &args)
-        });
-        self.lines
-            .extend(self.runtime.take_output().into_iter().map(Line::Output));
-        match output? {
-            Value::String(output) => serde_json::from_str(&output)
-                .map_err(|error| Error::Script(format!("the effect's art: {error}"))),
-            _ => Err(Error::Script("the effect drew nothing".into())),
-        }
+        let script = self
+            .scripts
+            .iter_mut()
+            .find(|script| script.id == owner)
+            .ok_or_else(|| Error::Script(format!("The script of the effect '{kind}' ended")))?;
+        script.apply_effect(kind, parameters, art, &mut self.lines)
     }
 
-    /// Draws the items' draw handlers again for the current view.
+    /// Draws the scripts' draw handlers again for the current view.
     fn redraw_overlay(&mut self) {
         let Some(view) = self.overlay.as_ref().and_then(Overlay::view) else {
             return;
         };
-        let scope = self.scope.handle().clone();
-        let drawn = self
-            .runtime
-            .engine()
-            .with_call(|call| object(call, &scope, "project"))
-            .and_then(|project| self.runtime.draw_overlay(&project, view));
-        match drawn {
-            Ok(pixels) => {
-                if let Some(overlay) = &mut self.overlay {
-                    overlay.set(view, pixels);
-                }
+        let mut drawn = Vec::new();
+        for script in &mut self.scripts {
+            match script.draw_overlay(view) {
+                Ok(pixels) => drawn.extend(pixels),
+                Err(error) => self.lines.push(Line::Error(error.to_string())),
             }
-            Err(error) => self.lines.push(Line::Error(error.to_string())),
+        }
+        if let Some(overlay) = &mut self.overlay {
+            overlay.set(view, drawn);
         }
     }
 
@@ -267,50 +307,37 @@ impl Console {
         self.lines.push(Line::Error(error.to_string()));
     }
 
-    /// Shows what the script printed and how it failed, after writing what it changed back,
-    /// as far as it got.
-    fn finish(&mut self, result: Result<(), Error>) {
-        self.lines
-            .extend(self.runtime.take_output().into_iter().map(Line::Output));
-        let written = bridge::write_back(&mut self.runtime, &self.scope);
-        for error in [result.err(), written.err()].into_iter().flatten() {
-            self.lines.push(Line::Error(error.to_string()));
-        }
-        match self.runtime.take_palettes() {
-            Ok(palettes) => self.palettes.extend(palettes),
-            Err(error) => self.lines.push(Line::Error(error.to_string())),
-        }
-        self.redraw_overlay();
-    }
-
-    /// The script effects the last run gave art, for the host to give once the console is free, as
+    /// The script effects the last runs gave art, for the host to give once no script runs, as
     /// Illustrator runs them right away.
-    pub fn take_pending_effects(&mut self) -> Vec<(sdk::AIArtHandle, Json)> {
-        bridge::with(&self.runtime, |bridge| {
-            std::mem::take(&mut bridge.pending_effects)
-        })
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(art, effects)| (art, Json::Array(effects)))
-        .collect()
+    pub fn take_pending_effects(&mut self) -> Vec<(sdk::AIArtHandle, Vec<Json>)> {
+        self.scripts
+            .iter_mut()
+            .flat_map(Script::take_pending_effects)
+            .collect()
     }
 
-    /// Whether the script opened or changed palettes the host hasn't shown yet.
+    /// Whether scripts opened or changed palettes, or ended, which the host hasn't shown yet.
     pub fn has_palettes_to_show(&self) -> bool {
-        !self.palettes.is_empty()
+        !self.ended.is_empty() || self.scripts.iter().any(Script::has_palettes_to_show)
     }
 
-    /// The palettes the script opened or changed since the last call, each `{id, title, components}`.
-    pub fn take_palettes(&mut self) -> Vec<Json> {
-        std::mem::take(&mut self.palettes)
+    /// The palettes the scripts opened or changed since the last call, each with its script.
+    pub fn take_palettes(&mut self) -> Vec<(u64, Json)> {
+        self.scripts
+            .iter_mut()
+            .flat_map(|script| {
+                let id = script.id;
+                script
+                    .take_palettes()
+                    .into_iter()
+                    .map(move |palette| (id, palette))
+            })
+            .collect()
     }
 
-    /// Sends what the user did in palette `id` to the script, and writes what it changed back.
-    pub fn palette_event(&mut self, id: u64, event: PaletteEvent) {
-        let _context = crate::suites::AppContext::push(&self.suites, self.plugin);
-        let result = bridge::refresh(&mut self.runtime, &self.scope)
-            .and_then(|()| self.runtime.palette_event(id, event));
-        self.finish(result);
+    /// The scripts that ended since the last call.
+    pub fn take_ended(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.ended)
     }
 
     /// The console's panel, as the original Scriptographer's console was: a multi-line field on
@@ -414,6 +441,22 @@ impl Console {
             self.lines.clear();
         }
     }
+}
+
+/// `scripts` split into those `keep` keeps and the others.
+fn split(
+    scripts: Vec<Script>,
+    mut keep: impl FnMut(&mut Script) -> bool,
+) -> (Vec<Script>, Vec<Script>) {
+    let (mut kept, mut others) = (Vec::new(), Vec::new());
+    for mut script in scripts {
+        if keep(&mut script) {
+            kept.push(script);
+        } else {
+            others.push(script);
+        }
+    }
+    (kept, others)
 }
 
 /// The divider under the field, which sets its height in `lines`, from one to `most`: dragged, or

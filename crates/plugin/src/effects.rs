@@ -17,7 +17,8 @@ use crate::unicode::UnicodeString;
 type Handle = <V8 as Engine>::Handle;
 
 /// The effects the scripts defined, each once registered with Illustrator, which has no way to
-/// remove one: a forgotten effect leaves its art as it is.
+/// remove one: a forgotten effect leaves its art as it is. Shared by the scripts' runtimes, each
+/// effect run by the script that last defined it.
 #[derive(Default)]
 pub struct Registry {
     effects: Vec<Registered>,
@@ -25,6 +26,8 @@ pub struct Registry {
 
 struct Registered {
     kind: String,
+    /// The script that defines it.
+    owner: u64,
     /// The parameters as Palette components, which their defaults come from.
     parameters: Json,
     defined: bool,
@@ -38,6 +41,7 @@ impl Registry {
         &mut self,
         suites: &Suites,
         plugin: sdk::SPPluginRef,
+        owner: u64,
         kind: &str,
         label: &str,
         parameters: Json,
@@ -49,6 +53,7 @@ impl Registry {
         }
         if let Some(effect) = self.effects.iter_mut().find(|effect| effect.kind == kind) {
             effect.parameters = parameters;
+            effect.owner = owner;
             effect.defined = true;
             return Ok(());
         }
@@ -93,6 +98,7 @@ impl Registry {
         .map_err(sdk_error("adding the effect's menu item"))?;
         self.effects.push(Registered {
             kind: kind.to_owned(),
+            owner,
             parameters,
             defined: true,
             handle,
@@ -101,14 +107,36 @@ impl Registry {
         Ok(())
     }
 
-    fn forget(&mut self, kind: &str) {
-        if let Some(effect) = self.effects.iter_mut().find(|effect| effect.kind == kind) {
+    fn forget(&mut self, owner: u64, kind: &str) {
+        if let Some(effect) = self
+            .effects
+            .iter_mut()
+            .find(|effect| effect.kind == kind && effect.owner == owner)
+        {
             effect.defined = false;
         }
     }
 
-    /// The type of the effect `handle` and its default parameters, while a script defines it.
-    pub fn effect(&self, handle: sdk::AILiveEffectHandle) -> Option<(String, Json)> {
+    /// Forgets the effects script `owner` defined, which ended.
+    pub fn forget_owner(&mut self, owner: u64) {
+        for effect in self
+            .effects
+            .iter_mut()
+            .filter(|effect| effect.owner == owner)
+        {
+            effect.defined = false;
+        }
+    }
+
+    /// Whether script `owner` defines effects, which keep it running.
+    pub fn defines(&self, owner: u64) -> bool {
+        self.effects
+            .iter()
+            .any(|effect| effect.owner == owner && effect.defined)
+    }
+
+    /// The type of the effect `handle`, its default parameters, and the script that defines it.
+    pub fn effect(&self, handle: sdk::AILiveEffectHandle) -> Option<(String, Json, u64)> {
         let effect = self
             .effects
             .iter()
@@ -120,7 +148,7 @@ impl Registry {
             .flatten()
             .map(|(key, component)| (key.clone(), component["value"].clone()))
             .collect();
-        Some((effect.kind.clone(), Json::Object(defaults)))
+        Some((effect.kind.clone(), Json::Object(defaults), effect.owner))
     }
 }
 
@@ -146,10 +174,11 @@ fn define(
     let (kind, label, parameters) = (text(call, 0)?, text(call, 1)?, text(call, 2)?);
     let parameters = serde_json::from_str(&parameters).unwrap_or(Json::Null);
     bridge::with_bridge(call, |bridge| {
-        let (suites, plugin) = (bridge.suites, bridge.plugin);
+        let (suites, plugin, owner) = (bridge.suites, bridge.plugin, bridge.script);
         bridge
             .effects
-            .define(&suites, plugin, &kind, &label, parameters)
+            .borrow_mut()
+            .define(&suites, plugin, owner, &kind, &label, parameters)
     })??;
     Ok(Value::Undefined)
 }
@@ -160,7 +189,9 @@ fn forget(
     args: &[Value<Handle>],
 ) -> Result<Value<Handle>, Error> {
     let kind = call.to_string(args.first().unwrap_or(&Value::Undefined))?;
-    bridge::with_bridge(call, |bridge| bridge.effects.forget(&kind))?;
+    bridge::with_bridge(call, |bridge| {
+        bridge.effects.borrow_mut().forget(bridge.script, &kind)
+    })?;
     Ok(Value::Undefined)
 }
 
@@ -172,7 +203,7 @@ pub fn edit_parameters(
     message: &sdk::AILiveEffectEditParamMessage,
 ) -> Result<(), sdk::ASErr> {
     if parameters(suites, message.parameters).is_none()
-        && let Some((_, defaults)) = console.effect(message.effect)
+        && let Some((_, defaults, _)) = console.effect(message.effect)
     {
         set_parameters(suites, message.parameters, &defaults.to_string())?;
     }
@@ -186,7 +217,7 @@ pub fn go(
     suites: &Suites,
     message: &mut sdk::AILiveEffectGoMessage,
 ) -> Result<(), sdk::ASErr> {
-    let Some((kind, defaults)) = console.effect(message.effect) else {
+    let Some((kind, defaults, owner)) = console.effect(message.effect) else {
         return Ok(());
     };
     let parameters = parameters(suites, message.parameters).unwrap_or_else(|| defaults.to_string());
@@ -194,7 +225,7 @@ pub fn go(
         return Ok(());
     };
     let output = console
-        .apply_effect(&kind, &parameters, &input)
+        .apply_effect(owner, &kind, &parameters, &input)
         .and_then(|output| {
             write::build(
                 suites,

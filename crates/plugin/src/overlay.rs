@@ -13,12 +13,13 @@ pub struct Overlay {
     annotator: OptionalSuite<sdk::AIAnnotatorSuite>,
     drawer: OptionalSuite<sdk::AIAnnotatorDrawerSuite>,
     view: OptionalSuite<sdk::AIDocumentViewSuite>,
-    /// What the draw handlers last drew, as a PNG of the part of the view they drew in.
-    drawn: Option<Drawn>,
+    /// The view the scripts' draw handlers last drew for, and what each drew, as a PNG of the part
+    /// of the view it drew in.
+    drawn_for: Option<View>,
+    drawn: Vec<Drawn>,
 }
 
 struct Drawn {
-    view: View,
     png: Vec<u8>,
     /// Where it goes in the view, in its points.
     rect: sdk::AIRect,
@@ -55,7 +56,8 @@ impl Overlay {
             annotator,
             drawer,
             view,
-            drawn: None,
+            drawn_for: None,
+            drawn: Vec::new(),
         })
     }
 
@@ -113,15 +115,18 @@ impl Overlay {
 
     /// Whether what's shown was drawn for `view`.
     pub fn is_drawn_for(&self, view: &View) -> bool {
-        self.drawn.as_ref().is_some_and(|drawn| drawn.view == *view)
+        self.drawn_for.as_ref() == Some(view)
     }
 
-    /// Shows `pixels`, what the draw handlers drew for `view`, or nothing.
-    pub fn set(&mut self, view: View, pixels: Option<Pixels>) {
-        let had = self.drawn.is_some();
-        self.drawn = pixels.and_then(|pixels| encode(view, &pixels));
-        // Drawn for this view even when there's nothing to show, so it isn't drawn again:
-        if self.drawn.is_none() && !had {
+    /// Shows `pixels`, what the scripts' draw handlers drew for `view`.
+    pub fn set(&mut self, view: View, pixels: Vec<Pixels>) {
+        let had = !self.drawn.is_empty();
+        self.drawn_for = Some(view);
+        self.drawn = pixels
+            .iter()
+            .filter_map(|pixels| encode(view, pixels))
+            .collect();
+        if self.drawn.is_empty() && !had {
             return;
         }
         let annotator_suite = self.annotator.suite;
@@ -136,16 +141,15 @@ impl Overlay {
 
     /// Draws what's shown, for Illustrator's draw message.
     pub fn draw(&self, message: &sdk::AIAnnotatorMessage) {
-        let Some(drawn) = &self.drawn else {
-            return;
-        };
         let drawer_suite = self.drawer.suite;
-        call!(drawer_suite.DrawPNGImageCenteredUnscaled(
-            message.drawer,
-            drawn.png.as_ptr(),
-            drawn.png.len() as u32,
-            &drawn.rect
-        ));
+        for drawn in &self.drawn {
+            call!(drawer_suite.DrawPNGImageCenteredUnscaled(
+                message.drawer,
+                drawn.png.as_ptr(),
+                drawn.png.len() as u32,
+                &drawn.rect
+            ));
+        }
     }
 }
 
@@ -204,5 +208,5 @@ fn encode(view: View, pixels: &Pixels) -> Option<Drawn> {
         right: point(right + 1),
         bottom: point(bottom + 1),
     };
-    Some(Drawn { view, png, rect })
+    Some(Drawn { png, rect })
 }

@@ -12,6 +12,7 @@ mod log;
 mod overlay;
 mod palettes;
 mod panel;
+mod script;
 mod scripts;
 mod suites;
 mod theme;
@@ -42,6 +43,8 @@ struct Plugin {
     /// The scripts' and the console's panels, made once Illustrator has started, destroyed when
     /// it shuts down.
     panels: Vec<Panel>,
+    /// The timer that ticks for the scripts' timers and the control channel.
+    _ticker: Option<suites::OptionalSuite<sdk::AITimerSuite>>,
     /// The script's palettes, as panels.
     palettes: palettes::Palettes,
     /// The overlay's annotator, added at startup, until the console takes it.
@@ -180,7 +183,7 @@ fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sd
         }
     }
     if caller == sdk::kCallerAITimer && selector == sdk::kSelectorAIGoTimer {
-        poll_control();
+        tick();
     }
     // Unload and Reload (kSPAccessCaller) need nothing: the plug-in stays loaded (`Plugin::access`).
     Ok(())
@@ -227,7 +230,8 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             &mut handle
         )))?;
     }
-    let control = control::Control::start(plugin, &suites).unwrap_or_else(|error| {
+    let ticker = start_ticker(plugin, &suites);
+    let control = control::Control::start().unwrap_or_else(|error| {
         log::line(&format!("Startup: the control channel failed: {error}"));
         None
     });
@@ -241,6 +245,7 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             access,
             plugin,
             menu_items,
+            _ticker: ticker,
             panels: Vec::new(),
             palettes: palettes::Palettes::default(),
             overlay: overlay::Overlay::add(plugin, &suites),
@@ -373,10 +378,11 @@ pub fn after_console() {
         else {
             return;
         };
-        let changed = console
+        let (changed, ended) = console
             .try_borrow_mut()
-            .map(|mut console| console.take_palettes())
+            .map(|mut console| (console.take_palettes(), console.take_ended()))
             .unwrap_or_default();
+        palettes.forget(suites, &ended);
         if !changed.is_empty() {
             palettes.show(*plugin, suites, console, changed);
         }
@@ -407,10 +413,7 @@ fn give_effects() {
     let _context = suites::AppContext::push(&suites, plugin);
     let failed: Vec<_> = pending
         .into_iter()
-        .filter_map(|(art, effects)| {
-            let effects = effects.as_array().cloned().unwrap_or_default();
-            effects::set_art_effects(&suites, art, &effects).err()
-        })
+        .filter_map(|(art, effects)| effects::set_art_effects(&suites, art, &effects).err())
         .collect();
     if let Ok(mut console) = console.try_borrow_mut() {
         for error in failed {
@@ -511,6 +514,46 @@ fn live_effect(selector: &CStr, message: *mut c_void) -> Result<(), sdk::ASErr> 
 }
 
 /// Answers the control channel's requests.
+/// Adds the timer that ticks for the scripts and the control channel, during startup: each tick,
+/// as Illustrator has 60 a second. None without Illustrator's timer suite.
+fn start_ticker(
+    plugin: sdk::SPPluginRef,
+    suites: &Suites,
+) -> Option<suites::OptionalSuite<sdk::AITimerSuite>> {
+    let timer = suites::OptionalSuite::<sdk::AITimerSuite>::acquire(
+        suites.basic,
+        sdk::kAITimerSuite,
+        sdk::kAITimerSuiteVersion,
+    )?;
+    let timer_suite = timer.suite;
+    let mut handle = std::ptr::null_mut();
+    check(call!(timer_suite.AddTimer(
+        plugin,
+        c"Scriptographer".as_ptr(),
+        1,
+        &mut handle
+    )))
+    .ok()?;
+    Some(timer)
+}
+
+/// Each tick: the control channel's requests, and the scripts' timers that are due.
+fn tick() {
+    poll_control();
+    let console =
+        PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));
+    let ran = console.is_some_and(|console| {
+        console.try_borrow_mut().is_ok_and(|mut console| {
+            let lines = console.line_count();
+            console.run_timers();
+            console.line_count() != lines || console.has_palettes_to_show()
+        })
+    });
+    if ran {
+        after_console();
+    }
+}
+
 fn poll_control() {
     // Taken out while it runs, as what it runs may send the plug-in messages:
     let Some((suites, Some(mut control), Some(console))) = PLUGIN.with_borrow_mut(|state| {

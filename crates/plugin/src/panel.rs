@@ -149,6 +149,11 @@ impl Panel {
         }
     }
 
+    pub fn hide(&self, suites: &Suites) {
+        let panel_suite = suites.panel;
+        call!(panel_suite.Show(self.panel, 0));
+    }
+
     pub fn show(&self, suites: &Suites) {
         let panel_suite = suites.panel;
         call!(panel_suite.Show(self.panel, 1));

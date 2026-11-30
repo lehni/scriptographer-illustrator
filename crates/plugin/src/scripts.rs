@@ -36,8 +36,10 @@ pub struct Scripts {
     open: BTreeSet<PathBuf>,
     /// Whether each script is a tool script, for the time it was last changed.
     tools: HashMap<PathBuf, (SystemTime, bool)>,
-    /// The tool script the console last ran, which the Scriptographer tool stands for.
+    /// The tool script, which the Scriptographer tool stands for, and the scripts that run, as the
+    /// console last said.
     active: Option<PathBuf>,
+    running: Vec<PathBuf>,
 }
 
 struct Entry {
@@ -70,6 +72,7 @@ impl Scripts {
             open,
             tools: HashMap::new(),
             active: None,
+            running: Vec::new(),
         }
     }
 
@@ -92,6 +95,9 @@ impl Scripts {
         let (mut run, mut edit) = (None, None);
         let mut toggle = false;
         let mut create = None;
+        let mut stop = false;
+        self.active = console.tool_path();
+        self.running = console.running();
         // Laid out from the bottom: the bar stays at the bottom, the tree takes the height above it.
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             widgets::bottom_bar(ui, |ui| {
@@ -101,6 +107,14 @@ impl Scripts {
                 {
                     run = script.clone();
                 }
+                stop = widgets::icon_button(
+                    ui,
+                    "square",
+                    "Stop Running Scripts",
+                    !self.running.is_empty(),
+                    BUTTON,
+                )
+                .clicked();
                 ui.add_space(GAP);
                 if widgets::icon_button(ui, "file-pen", "Edit Script…", script.is_some(), BUTTON)
                     .clicked()
@@ -179,10 +193,10 @@ impl Scripts {
             }
         }
         if let Some(path) = run {
-            if self.is_tool(&path) {
-                self.active = Some(path.clone());
-            }
             console.run_file(&path);
+        }
+        if stop {
+            console.stop();
         }
         if let Some(path) = edit {
             open(&path);
@@ -341,7 +355,11 @@ impl Scripts {
             Align2::LEFT_CENTER,
             &entry.name,
             FontId::proportional(12.5),
-            t.text_strong,
+            if self.running.contains(&entry.path) {
+                t.accent
+            } else {
+                t.text_strong
+            },
         );
         resp.widget_info(|| {
             egui::WidgetInfo::selected(

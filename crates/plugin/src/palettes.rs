@@ -34,8 +34,8 @@ struct View {
 }
 
 struct State {
-    /// The palette's id in the runtime; none once it's closed.
-    id: Option<u64>,
+    /// The palette's script and its id in the script's runtime; none once it's closed.
+    id: Option<(u64, u64)>,
     components: Vec<Value>,
     values: Map<String, Value>,
 }
@@ -47,10 +47,10 @@ impl Palettes {
         plugin: sdk::SPPluginRef,
         suites: &Suites,
         console: &Rc<RefCell<Console>>,
-        changed: Vec<Value>,
+        changed: Vec<(u64, Value)>,
     ) {
-        for palette in changed {
-            let Some(id) = palette["id"].as_u64() else {
+        for (script, palette) in changed {
+            let Some(id) = palette["id"].as_u64().map(|id| (script, id)) else {
                 continue;
             };
             let title = palette["title"].as_str().unwrap_or("Palette").to_owned();
@@ -104,20 +104,31 @@ impl Palettes {
     }
 
     /// The id of the palette whose panel the user closed, which is closed now.
-    pub fn close(&mut self, panel: sdk::AIPanelRef) -> Option<u64> {
+    pub fn close(&mut self, panel: sdk::AIPanelRef) -> Option<(u64, u64)> {
         let view = self.views.iter().find(|view| view.panel.is(panel))?;
         view.state.borrow_mut().id.take()
     }
 
     /// The id of the palette whose panel's menu the user picked `item` in, and the name of its
     /// component.
-    pub fn picked(&self, panel: sdk::AIPanelRef, item: u32) -> Option<(u64, String)> {
+    pub fn picked(&self, panel: sdk::AIPanelRef, item: u32) -> Option<((u64, u64), String)> {
         let view = self.views.iter().find(|view| view.panel.is(panel))?;
         let state = view.state.borrow();
         let component = state
             .components
             .get(usize::try_from(item).ok()?.checked_sub(1)?)?;
         Some((state.id?, component["name"].as_str()?.to_owned()))
+    }
+
+    /// Hides the palettes of the scripts that ended.
+    pub fn forget(&mut self, suites: &Suites, ended: &[u64]) {
+        for view in &self.views {
+            let mut state = view.state.borrow_mut();
+            if state.id.is_some_and(|(script, _)| ended.contains(&script)) {
+                state.id = None;
+                view.panel.hide(suites);
+            }
+        }
     }
 
     /// Illustrator requires panels to be destroyed when it shuts down.

@@ -6,6 +6,9 @@ mod keys;
 pub mod read;
 pub mod write;
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use illustrator_sdk as sdk;
 use scriptographer_runtime::{
     Call, Engine, Error, Runtime, Scope, V8, Value, handle, method, object,
@@ -20,8 +23,10 @@ type Handle = <V8 as Engine>::Handle;
 pub struct Bridge {
     pub suites: Suites,
     pub plugin: sdk::SPPluginRef,
-    /// The effects the scripts define, as Illustrator's live effects.
-    pub effects: crate::effects::Registry,
+    /// The effects the scripts define, as Illustrator's live effects, shared by their runtimes.
+    pub effects: Rc<RefCell<crate::effects::Registry>>,
+    /// The script whose runtime this is, which defines its effects.
+    pub script: u64,
     /// The host functions every project's host has.
     host: Option<Handle>,
     /// The open documents' projects.
@@ -46,6 +51,8 @@ pub fn install(
     runtime: &mut Runtime<V8>,
     suites: Suites,
     plugin: sdk::SPPluginRef,
+    effects: Rc<RefCell<crate::effects::Registry>>,
+    script: u64,
 ) -> Result<(), Error> {
     let functions: [(&str, scriptographer_runtime::HostFunction<Handle>); 6] = [
         ("getChildren", get_children),
@@ -74,7 +81,8 @@ pub fn install(
     runtime.host().borrow_mut().set_bridge(Bridge {
         suites,
         plugin,
-        effects: crate::effects::Registry::default(),
+        effects,
+        script,
         host: Some(host),
         documents: Vec::new(),
         pending_effects: Vec::new(),

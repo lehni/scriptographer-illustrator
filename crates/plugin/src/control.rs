@@ -14,12 +14,10 @@ use illustrator_sdk as sdk;
 use serde_json::{Value, json};
 
 use crate::console::Console;
-use crate::suites::{OptionalSuite, Suites, call, check, error_name};
+use crate::suites::{Suites, call, check, error_name};
 use crate::unicode::UnicodeString;
 
 pub struct Control {
-    /// The timer suite, which only the channel needs.
-    _timer: OptionalSuite<sdk::AITimerSuite>,
     listener: TcpListener,
     connections: Vec<Connection>,
 }
@@ -30,12 +28,10 @@ struct Connection {
     pending: Vec<u8>,
 }
 
-/// How often the timer polls the channel, in Illustrator's ticks (60 a second).
-const PERIOD: i32 = 6;
-
 impl Control {
-    /// Listens on the port `SCRIPTOGRAPHER_CONTROL` names, when it's set, polled by a timer.
-    pub fn start(plugin: sdk::SPPluginRef, suites: &Suites) -> Result<Option<Self>, String> {
+    /// Listens on the port `SCRIPTOGRAPHER_CONTROL` names, when it's set, polled by the plug-in's
+    /// timer.
+    pub fn start() -> Result<Option<Self>, String> {
         let Ok(port) = std::env::var("SCRIPTOGRAPHER_CONTROL") else {
             return Ok(None);
         };
@@ -47,23 +43,7 @@ impl Control {
         listener
             .set_nonblocking(true)
             .map_err(|error| error.to_string())?;
-        let timer = OptionalSuite::<sdk::AITimerSuite>::acquire(
-            suites.basic,
-            sdk::kAITimerSuite,
-            sdk::kAITimerSuiteVersion,
-        )
-        .ok_or("the timer suite isn't there")?;
-        let timer_suite = timer.suite;
-        let mut handle = std::ptr::null_mut();
-        check(call!(timer_suite.AddTimer(
-            plugin,
-            c"Scriptographer Control".as_ptr(),
-            PERIOD,
-            &mut handle
-        )))
-        .map_err(|error| format!("the timer: {}", error_name(error)))?;
         let control = Self {
-            _timer: timer,
             listener,
             connections: Vec::new(),
         };
