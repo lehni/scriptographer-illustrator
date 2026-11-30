@@ -186,6 +186,19 @@ pub fn content(suites: &Suites, art: sdk::AIArtHandle) -> Result<Json, sdk::ASEr
     })
 }
 
+/// The content of `art` (`content()`) with its script effects, which an effect's input art leaves
+/// out, as they apply to it after.
+pub fn with_effects(suites: &Suites, art: sdk::AIArtHandle) -> Result<Json, sdk::ASErr> {
+    let mut json = content(suites, art)?;
+    let effects = crate::effects::art_effects(suites, art)?;
+    if !effects.is_empty()
+        && let Some(props) = json.get_mut(1).and_then(Json::as_object_mut)
+    {
+        props.insert("effects".into(), Json::Array(effects));
+    }
+    Ok(json)
+}
+
 /// `art` and what's in it as Paper.js JSON, as `importJSON()` reads it: groups with their
 /// children; `None` for art Paper.js has no class for.
 pub fn tree(suites: &Suites, art: sdk::AIArtHandle) -> Result<Option<Json>, sdk::ASErr> {

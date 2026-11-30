@@ -5,13 +5,15 @@ use std::time::Instant;
 
 use illustrator_sdk as sdk;
 use scriptographer_runtime::{
-    Engine, Error, Modifiers, MouseEvent, Runtime, Scope, Setup, V8, Value, call_bundle, object,
+    Engine, Error, Modifiers, MouseEvent, Runtime, Scope, Setup, V8, Value, call_bundle, method,
+    object, truthy,
 };
 use serde_json::Value as Json;
 
 use egui::{CursorIcon, Sense, vec2};
 
 use crate::bridge;
+use crate::overlay::Overlay;
 use crate::suites::Suites;
 use crate::theme::Tokens;
 use crate::widgets;
@@ -23,6 +25,8 @@ pub struct Console {
     plugin: sdk::SPPluginRef,
     runtime: Runtime<V8>,
     scope: Scope<Handle>,
+    /// What the items' draw handlers draw over the artwork, when Illustrator can show it.
+    overlay: Option<Overlay>,
     input: String,
     /// The field's height in lines, which the divider under it sets.
     input_lines: usize,
@@ -36,6 +40,7 @@ pub enum ToolEvent {
     Mouse(MouseEvent, (f64, f64), Modifiers),
     /// The tool was picked (`true`) or another one.
     Activate(bool),
+    Key(crate::keys::Key),
 }
 
 enum Line {
@@ -44,7 +49,11 @@ enum Line {
 }
 
 impl Console {
-    pub fn new(suites: Suites, plugin: sdk::SPPluginRef) -> Result<Self, Error> {
+    pub fn new(
+        suites: Suites,
+        plugin: sdk::SPPluginRef,
+        overlay: Option<Overlay>,
+    ) -> Result<Self, Error> {
         let mut runtime = Runtime::<V8>::new()?;
         let scope = runtime.create_scope(1000.0, 1000.0)?;
         bridge::install(&mut runtime, suites, plugin)?;
@@ -53,6 +62,7 @@ impl Console {
             plugin,
             runtime,
             scope,
+            overlay,
             input: String::new(),
             input_lines: 2,
             lines: Vec::new(),
@@ -132,8 +142,39 @@ impl Console {
                 })
             }
             ToolEvent::Activate(active) => self.runtime.activate_tool(&self.scope, active),
+            ToolEvent::Key(key) => self.runtime.key_event(
+                &self.scope,
+                key.down,
+                &key.key,
+                key.character.as_deref(),
+                key.modifiers,
+            ),
         };
         self.finish(result);
+    }
+
+    /// Whether the script's tool handles keys, which then are its own on the canvas.
+    pub fn handles_keys(&mut self) -> bool {
+        let scope = self.scope.handle().clone();
+        self.runtime
+            .engine()
+            .with_call(|call| {
+                let Value::Js(tool) = call.get(&scope, "tool")? else {
+                    return Ok(false);
+                };
+                for kind in ["keydown", "keyup"] {
+                    if truthy(&method(
+                        call,
+                        &tool,
+                        "responds",
+                        &[Value::String(kind.into())],
+                    )?) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .unwrap_or(false)
     }
 
     /// The type and default parameters of the live effect `handle`, while a script defines it.
@@ -177,6 +218,42 @@ impl Console {
         }
     }
 
+    /// Draws the items' draw handlers again for the current view.
+    fn redraw_overlay(&mut self) {
+        let Some(view) = self.overlay.as_ref().and_then(Overlay::view) else {
+            return;
+        };
+        let scope = self.scope.handle().clone();
+        let drawn = self
+            .runtime
+            .engine()
+            .with_call(|call| object(call, &scope, "project"))
+            .and_then(|project| self.runtime.draw_overlay(&project, view));
+        match drawn {
+            Ok(pixels) => {
+                if let Some(overlay) = &mut self.overlay {
+                    overlay.set(view, pixels);
+                }
+            }
+            Err(error) => self.lines.push(Line::Error(error.to_string())),
+        }
+    }
+
+    /// Draws the overlay for Illustrator's annotation message, drawn again when the view changed.
+    pub fn draw_annotation(&mut self, message: &sdk::AIAnnotatorMessage) {
+        if let Some(view) = self.overlay.as_ref().and_then(Overlay::view)
+            && !self
+                .overlay
+                .as_ref()
+                .is_some_and(|overlay| overlay.is_drawn_for(&view))
+        {
+            self.redraw_overlay();
+        }
+        if let Some(overlay) = &self.overlay {
+            overlay.draw(message);
+        }
+    }
+
     /// How many lines the console shows.
     pub fn line_count(&self) -> usize {
         self.lines.len()
@@ -196,6 +273,7 @@ impl Console {
         for error in [result.err(), written.err()].into_iter().flatten() {
             self.lines.push(Line::Error(error.to_string()));
         }
+        self.redraw_overlay();
     }
 
     /// The console's panel, as the original Scriptographer's console was: a multi-line field on

@@ -445,7 +445,15 @@ fn write_attributes(
         Value::String(name) => name,
         _ => String::new(),
     };
+    let effects = effects(call, item)?;
     with_bridge(call, |bridge| {
+        // Only when they changed, as setting them makes Illustrator draw them again:
+        if crate::effects::art_effects(&bridge.suites, art)
+            .map_err(|error| sdk_error(error, "reading effects"))?
+            != effects
+        {
+            crate::effects::set_art_effects(&bridge.suites, art, &effects)?;
+        }
         let art_suite = bridge.suites.art;
         let mut attributes = 0;
         if !visible {
@@ -467,6 +475,36 @@ fn write_attributes(
         let name = UnicodeString::new(bridge.suites.unicode_string, &name);
         sdk_result(call!(art_suite.SetArtName(art, name.raw())), "naming art")
     })?
+}
+
+/// The item's effects as Paper.js JSON.
+fn effects(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Vec<Json>, Error> {
+    let Value::Js(list) = call.get(item, "effects")? else {
+        return Ok(Vec::new());
+    };
+    let length = match call.get(&list, "length")? {
+        Value::Number(length) => length as usize,
+        _ => 0,
+    };
+    let mut effects = Vec::new();
+    for index in 0..length {
+        let Value::Js(effect) = call.get(&list, &index.to_string())? else {
+            continue;
+        };
+        let Value::Js(export) = call.get(&effect, "exportJSON")? else {
+            continue;
+        };
+        let json = call.call(&export, &Value::Js(effect), &[])?;
+        let json = call.to_string(&json)?;
+        let json: Json = serde_json::from_str(&json)
+            .map_err(|error| Error::Script(format!("an effect's JSON: {error}")))?;
+        // At the root, Paper.js names its class first:
+        effects.push(match json {
+            Json::Array(mut parts) if parts.len() == 2 => parts.swap_remove(1),
+            json => json,
+        });
+    }
+    Ok(effects)
 }
 
 /// Names the undo step the write-back made.

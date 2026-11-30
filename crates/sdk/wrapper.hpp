@@ -30,3 +30,8 @@
 #include "AITimer.h"
 #include "AIDocumentList.h"
 #include "AIActionManager.h"
+#include "AIArtStyle.h"
+#include "AIArtStyleParser.h"
+#include "AIAnnotator.h"
+#include "AIAnnotatorDrawer.h"
+#include "AIDocumentView.h"

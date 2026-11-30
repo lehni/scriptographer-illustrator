@@ -214,6 +214,174 @@ pub fn go(
     Ok(())
 }
 
+/// The script effects on `art`, as Paper.js JSON (`{ type, parameters }`), in the order they
+/// apply. Illustrator's own effects aren't Paper.js's, and stay as they are.
+pub fn art_effects(suites: &Suites, art: sdk::AIArtHandle) -> Result<Vec<Json>, sdk::ASErr> {
+    let Some(parser) = Parser::new(suites, art)? else {
+        return Ok(Vec::new());
+    };
+    let parser_suite = suites.art_style_parser;
+    let mut effects = Vec::new();
+    for effect in parser.post_effects() {
+        let Some(kind) = script_kind(suites, effect) else {
+            continue;
+        };
+        let mut dictionary = std::ptr::null_mut();
+        check(call!(
+            parser_suite.GetLiveEffectParams(effect, &mut dictionary)
+        ))?;
+        let parameters = parameters(suites, dictionary)
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_else(|| Json::Object(Map::new()));
+        effects.push(serde_json::json!({ "type": kind, "parameters": parameters }));
+    }
+    Ok(effects)
+}
+
+/// Gives `art` the script effects `effects` (Paper.js JSON) in place of those it has, after
+/// Illustrator's own. An effect no script defines is an error; a hidden one is left out.
+pub fn set_art_effects(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+    effects: &[Json],
+) -> Result<(), Error> {
+    let failed = |doing: &'static str| sdk_error(doing);
+    let parser = Parser::new(suites, art).map_err(failed("reading the art's style"))?;
+    let Some(parser) = parser else {
+        return Err(Error::Script(
+            "the art has no style to add effects to".into(),
+        ));
+    };
+    let (parser_suite, effect_suite, dictionary_suite) = (
+        suites.art_style_parser,
+        suites.live_effect,
+        suites.dictionary,
+    );
+    for effect in parser.post_effects() {
+        if script_kind(suites, effect).is_some() {
+            check(call!(parser_suite.RemovePostEffect(
+                parser.parser,
+                effect,
+                1
+            )))
+            .map_err(failed("removing an effect"))?;
+        }
+    }
+    for json in effects
+        .iter()
+        .filter(|json| json.get("visible") != Some(&Json::Bool(false)))
+    {
+        let kind = json.get("type").and_then(Json::as_str).unwrap_or_default();
+        let name = CString::new(format!("{PREFIX}{kind}"))
+            .map_err(|_| Error::Type(format!("Invalid effect type: '{kind}'")))?;
+        let mut handle = std::ptr::null_mut();
+        if call!(effect_suite.GetLiveEffectHandleByName(name.as_ptr(), &mut handle)) != 0
+            || handle.is_null()
+        {
+            return Err(Error::Script(format!(
+                "No script defines the effect '{kind}'"
+            )));
+        }
+        let mut dictionary = std::ptr::null_mut();
+        check(call!(
+            effect_suite.CreateLiveEffectParameters(&mut dictionary)
+        ))
+        .map_err(failed("making an effect's parameters"))?;
+        let parameters = json
+            .get("parameters")
+            .cloned()
+            .unwrap_or_else(|| Json::Object(Map::new()));
+        let mut effect = std::ptr::null_mut();
+        let made = set_parameters(suites, dictionary, &parameters.to_string()).and_then(|()| {
+            check(call!(parser_suite.NewParserLiveEffect(
+                handle,
+                dictionary,
+                &mut effect
+            )))
+        });
+        // The effect holds its parameters now:
+        call!(dictionary_suite.Release(dictionary));
+        made.map_err(failed("making an effect"))?;
+        let count = call!(parser_suite.CountPostEffects(parser.parser));
+        check(call!(parser_suite.InsertNthPostEffect(
+            parser.parser,
+            count,
+            effect
+        )))
+        .map_err(failed("adding an effect"))?;
+    }
+    let (style_suite, mut style) = (suites.art_style, std::ptr::null_mut());
+    check(call!(
+        parser_suite.CreateNewStyle(parser.parser, &mut style)
+    ))
+    .map_err(failed("making the art's style"))?;
+    check(call!(style_suite.SetArtStyle(art, style))).map_err(failed("setting the art's style"))
+}
+
+/// The names of the effects scripts define start with this, then their type.
+const PREFIX: &str = "Scriptographer ";
+
+/// The type of a script effect, from its name; none for Illustrator's own.
+fn script_kind(suites: &Suites, effect: sdk::AIParserLiveEffect) -> Option<String> {
+    let (parser_suite, effect_suite) = (suites.art_style_parser, suites.live_effect);
+    let mut handle = std::ptr::null_mut();
+    check(call!(parser_suite.GetLiveEffectHandle(effect, &mut handle))).ok()?;
+    let mut name = std::ptr::null();
+    check(call!(effect_suite.GetLiveEffectName(handle, &mut name))).ok()?;
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: Illustrator's NUL-terminated name of the effect, which it keeps.
+    let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy();
+    name.strip_prefix(PREFIX).map(str::to_owned)
+}
+
+/// A parser of an art's style, disposed when dropped.
+struct Parser<'a> {
+    suites: &'a Suites,
+    parser: sdk::AIStyleParser,
+}
+
+impl<'a> Parser<'a> {
+    /// The parsed style of `art`; none when it has none.
+    fn new(suites: &'a Suites, art: sdk::AIArtHandle) -> Result<Option<Self>, sdk::ASErr> {
+        let (style_suite, parser_suite) = (suites.art_style, suites.art_style_parser);
+        let mut style = std::ptr::null_mut();
+        if call!(style_suite.GetArtStyle(art, &mut style)) != 0 || style.is_null() {
+            return Ok(None);
+        }
+        let mut parser = std::ptr::null_mut();
+        check(call!(parser_suite.NewParser(&mut parser)))?;
+        let parser = Self { suites, parser };
+        check(call!(parser_suite.ParseStyle(parser.parser, style)))?;
+        Ok(Some(parser))
+    }
+
+    fn post_effects(&self) -> Vec<sdk::AIParserLiveEffect> {
+        let parser_suite = self.suites.art_style_parser;
+        let count = call!(parser_suite.CountPostEffects(self.parser));
+        (0..count)
+            .filter_map(|n| {
+                let mut effect = std::ptr::null_mut();
+                check(call!(parser_suite.GetNthPostEffect(
+                    self.parser,
+                    n,
+                    &mut effect
+                )))
+                .ok()
+                .map(|()| effect)
+            })
+            .collect()
+    }
+}
+
+impl Drop for Parser<'_> {
+    fn drop(&mut self) {
+        let parser_suite = self.suites.art_style_parser;
+        call!(parser_suite.DisposeParser(self.parser));
+    }
+}
+
 const PARAMETERS: &std::ffi::CStr = c"scriptographerParameters";
 
 /// The instance's parameters as JSON, if it has them.

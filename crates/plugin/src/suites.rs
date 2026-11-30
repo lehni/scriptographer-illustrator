@@ -50,10 +50,12 @@ pub struct Suites {
     pub preference: &'static sdk::AIPreferenceSuite,
     pub ui_theme: &'static sdk::AIUIThemeSuite,
     pub document_list: &'static sdk::AIDocumentListSuite,
+    pub art_style: &'static sdk::AIArtStyleSuite,
+    pub art_style_parser: &'static sdk::AIArtStyleParserSuite,
 }
 
 /// The name and version of each suite, as `Suites` holds them, to acquire and release them.
-const SUITES: [(&CStr, u32); 20] = [
+const SUITES: [(&CStr, u32); 22] = [
     (sdk::kSPAccessSuite, sdk::kSPAccessSuiteVersion),
     (sdk::kAINotifierSuite, sdk::kAINotifierSuiteVersion),
     (
@@ -80,6 +82,11 @@ const SUITES: [(&CStr, u32); 20] = [
     (sdk::kAIPreferenceSuite, sdk::kAIPreferenceSuiteVersion),
     (sdk::kAIUIThemeSuite, sdk::kAIUIThemeSuiteVersion),
     (sdk::kAIDocumentListSuite, sdk::kAIDocumentListSuiteVersion),
+    (sdk::kAIArtStyleSuite, sdk::kAIArtStyleSuiteVersion),
+    (
+        sdk::kAIArtStyleParserSuite,
+        sdk::kAIArtStyleParserSuiteVersion,
+    ),
 ];
 
 impl Suites {
@@ -122,6 +129,8 @@ impl Suites {
                 preference: &*pointers[17].cast(),
                 ui_theme: &*pointers[18].cast(),
                 document_list: &*pointers[19].cast(),
+                art_style: &*pointers[20].cast(),
+                art_style_parser: &*pointers[21].cast(),
             })
         }
     }
@@ -134,6 +143,42 @@ impl Suites {
 fn release(basic: &sdk::SPBasicSuite, suites: &[(&CStr, u32)]) {
     for (name, version) in suites {
         call!(basic.ReleaseSuite(name.as_ptr(), *version as i32));
+    }
+}
+
+/// A suite the plug-in can do without, which Illustrator may have in the SDK's version or the one
+/// before: released when dropped.
+pub struct OptionalSuite<T: 'static> {
+    basic: &'static sdk::SPBasicSuite,
+    name: &'static CStr,
+    version: u32,
+    pub suite: &'static T,
+}
+
+impl<T> OptionalSuite<T> {
+    pub fn acquire(
+        basic: &'static sdk::SPBasicSuite,
+        name: &'static CStr,
+        version: u32,
+    ) -> Option<Self> {
+        [version, version - 1].into_iter().find_map(|version| {
+            let mut pointer = std::ptr::null();
+            let error = call!(basic.AcquireSuite(name.as_ptr(), version as i32, &mut pointer));
+            // SAFETY: Illustrator's suite of this name and version, which it keeps until released.
+            (error == 0 && !pointer.is_null()).then(|| Self {
+                basic,
+                name,
+                version,
+                suite: unsafe { &*pointer.cast::<T>() },
+            })
+        })
+    }
+}
+
+impl<T> Drop for OptionalSuite<T> {
+    fn drop(&mut self) {
+        let basic = self.basic;
+        call!(basic.ReleaseSuite(self.name.as_ptr(), self.version as i32));
     }
 }
 

@@ -7,7 +7,9 @@ mod console;
 mod control;
 mod effects;
 mod egui_view;
+mod keys;
 mod log;
+mod overlay;
 mod panel;
 mod scripts;
 mod suites;
@@ -39,6 +41,8 @@ struct Plugin {
     /// The scripts' and the console's panels, made once Illustrator has started, destroyed when
     /// it shuts down.
     panels: Vec<Panel>,
+    /// The overlay's annotator, added at startup, until the console takes it.
+    overlay: Option<overlay::Overlay>,
     /// The control channel, when Illustrator started with one.
     control: Option<control::Control>,
     /// The console, which runs the scripts, Scriptographer's tool and the effects.
@@ -143,17 +147,33 @@ fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sd
             Some(mouse(MouseEvent::Move))
         } else if selector == sdk::kSelectorAIToolMouseUp {
             Some(mouse(MouseEvent::Up))
+        } else if selector == sdk::kSelectorAITrackToolCursor {
+            // Illustrator asks for the cursor as the mouse moves:
+            tool::set_cursor();
+            Some(mouse(MouseEvent::Move))
         } else if selector == sdk::kSelectorAISelectTool {
+            keys::start(key_event);
             Some(ToolEvent::Activate(true))
         } else if selector == sdk::kSelectorAIDeselectTool {
+            keys::stop();
             Some(ToolEvent::Activate(false))
         } else {
             None
         };
         if let Some(event) = event {
             tool_event(event);
-        } else if selector == sdk::kSelectorAITrackToolCursor {
-            tool::set_cursor();
+        }
+    }
+    if caller == sdk::kCallerAIAnnotation && selector == sdk::kSelectorAIDrawAnnotation {
+        // SAFETY: annotation messages come with an annotator message.
+        let message =
+            unsafe { &*(data as *const sdk::SPMessageData).cast::<sdk::AIAnnotatorMessage>() };
+        let console =
+            PLUGIN.with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));
+        if let Some(console) = console
+            && let Ok(mut console) = console.try_borrow_mut()
+        {
+            console.draw_annotation(message);
         }
     }
     if caller == sdk::kCallerAITimer && selector == sdk::kSelectorAIGoTimer {
@@ -219,6 +239,7 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             plugin,
             menu_items,
             panels: Vec::new(),
+            overlay: overlay::Overlay::add(plugin, &suites),
             control,
             console: None,
         })
@@ -233,13 +254,15 @@ fn create_panels() -> Result<(), sdk::ASErr> {
             plugin,
             panels,
             console,
+            overlay,
             ..
         }) = state
         else {
             return Ok(());
         };
         let (suites, plugin) = (*suites, *plugin);
-        let made = Console::new(suites, plugin).map(|made| Rc::new(RefCell::new(made)));
+        let made =
+            Console::new(suites, plugin, overlay.take()).map(|made| Rc::new(RefCell::new(made)));
         let shown = made
             .as_ref()
             .map(Rc::clone)
@@ -399,6 +422,30 @@ fn poll_control() {
         }
     });
     repaint();
+}
+
+/// Gives a key typed on the canvas to the script, when its tool handles keys. Returns whether it
+/// did.
+fn key_event(key: keys::Key) -> bool {
+    let Some((suites, plugin, console)) = PLUGIN.with_borrow(|state| {
+        state
+            .as_ref()
+            .and_then(|plugin| Some((plugin.suites, plugin.plugin, plugin.console.clone()?)))
+    }) else {
+        return false;
+    };
+    let Ok(mut console) = console.try_borrow_mut() else {
+        return false;
+    };
+    if !console.handles_keys() {
+        return false;
+    }
+    // Outside Illustrator's messages, what the script changes needs its context:
+    let _context = suites::AppContext::push(&suites, plugin);
+    console.tool_event(ToolEvent::Key(key));
+    drop(console);
+    repaint();
+    true
 }
 
 /// Sends a tool message to the console's script, then shows what it printed.

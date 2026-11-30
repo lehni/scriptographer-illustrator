@@ -1,0 +1,208 @@
+//! The overlay of the items' draw handlers (`onDraw`), as VectorCraft shows it: once a script's
+//! work is done, the runtime draws them into pixels for the document's view, which an Illustrator
+//! annotator shows over the artwork until the next work, or a change of the view, draws them again.
+
+use illustrator_sdk as sdk;
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSScreen;
+use scriptographer_runtime::overlay::{Overlay as Pixels, View};
+
+use crate::suites::{OptionalSuite, Suites, call, check};
+
+pub struct Overlay {
+    annotator: OptionalSuite<sdk::AIAnnotatorSuite>,
+    drawer: OptionalSuite<sdk::AIAnnotatorDrawerSuite>,
+    view: OptionalSuite<sdk::AIDocumentViewSuite>,
+    /// What the draw handlers last drew, as a PNG of the part of the view they drew in.
+    drawn: Option<Drawn>,
+}
+
+struct Drawn {
+    view: View,
+    png: Vec<u8>,
+    /// Where it goes in the view, in its points.
+    rect: sdk::AIRect,
+}
+
+impl Overlay {
+    /// Adds the annotator, during startup; none when Illustrator lacks a suite it needs.
+    pub fn add(plugin: sdk::SPPluginRef, suites: &Suites) -> Option<Self> {
+        let basic = suites.basic;
+        let annotator = OptionalSuite::<sdk::AIAnnotatorSuite>::acquire(
+            basic,
+            sdk::kAIAnnotatorSuite,
+            sdk::kAIAnnotatorSuiteVersion,
+        )?;
+        let drawer = OptionalSuite::acquire(
+            basic,
+            sdk::kAIAnnotatorDrawerSuite,
+            sdk::kAIAnnotatorDrawerSuiteVersion,
+        )?;
+        let view = OptionalSuite::acquire(
+            basic,
+            sdk::kAIDocumentViewSuite,
+            sdk::kAIDocumentViewSuiteVersion,
+        )?;
+        let annotator_suite = annotator.suite;
+        let mut handle = std::ptr::null_mut();
+        check(call!(annotator_suite.AddAnnotator(
+            plugin,
+            c"Scriptographer Overlay".as_ptr(),
+            &mut handle
+        )))
+        .ok()?;
+        Some(Self {
+            annotator,
+            drawer,
+            view,
+            drawn: None,
+        })
+    }
+
+    /// The current document view, as the runtime draws for it: its size, its device pixels per
+    /// point, and the transform from Paper.js's coordinates (y down) to its points.
+    pub fn view(&self) -> Option<View> {
+        let view_suite = self.view.suite;
+        let mut bounds = sdk::AIRealRect {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        };
+        check(call!(
+            view_suite.GetDocumentViewBounds(std::ptr::null_mut(), &mut bounds)
+        ))
+        .ok()?;
+        let point = |h: f64, v: f64| {
+            let artwork = sdk::AIRealPoint { h, v };
+            let mut point = sdk::AIRealPoint { h: 0.0, v: 0.0 };
+            check(call!(view_suite.FixedArtworkPointToViewPoint(
+                std::ptr::null_mut(),
+                &artwork,
+                &mut point
+            )))
+            .ok()
+            .map(|()| (point.h, point.v))
+        };
+        // Paper.js's y is Illustrator's, negated:
+        const UNIT: f64 = 1000.0;
+        let origin = point(0.0, 0.0)?;
+        let x = point(UNIT, 0.0)?;
+        let y = point(0.0, -UNIT)?;
+        let (top_left, bottom_right) = (
+            point(bounds.left, bounds.top)?,
+            point(bounds.right, bounds.bottom)?,
+        );
+        let pixel_ratio = MainThreadMarker::new()
+            .and_then(NSScreen::mainScreen)
+            .map_or(1.0, |screen| screen.backingScaleFactor());
+        Some(View {
+            width: (bottom_right.0 - top_left.0).abs().ceil(),
+            height: (bottom_right.1 - top_left.1).abs().ceil(),
+            pixel_ratio,
+            matrix: [
+                (x.0 - origin.0) / UNIT,
+                (x.1 - origin.1) / UNIT,
+                (y.0 - origin.0) / UNIT,
+                (y.1 - origin.1) / UNIT,
+                origin.0,
+                origin.1,
+            ],
+        })
+    }
+
+    /// Whether what's shown was drawn for `view`.
+    pub fn is_drawn_for(&self, view: &View) -> bool {
+        self.drawn.as_ref().is_some_and(|drawn| drawn.view == *view)
+    }
+
+    /// Shows `pixels`, what the draw handlers drew for `view`, or nothing.
+    pub fn set(&mut self, view: View, pixels: Option<Pixels>) {
+        let had = self.drawn.is_some();
+        self.drawn = pixels.and_then(|pixels| encode(view, &pixels));
+        // Drawn for this view even when there's nothing to show, so it isn't drawn again:
+        if self.drawn.is_none() && !had {
+            return;
+        }
+        let annotator_suite = self.annotator.suite;
+        let all = sdk::AIRect {
+            left: 0,
+            top: 0,
+            right: view.width as i32,
+            bottom: view.height as i32,
+        };
+        call!(annotator_suite.InvalAnnotationRect(std::ptr::null_mut(), &all));
+    }
+
+    /// Draws what's shown, for Illustrator's draw message.
+    pub fn draw(&self, message: &sdk::AIAnnotatorMessage) {
+        let Some(drawn) = &self.drawn else {
+            return;
+        };
+        let drawer_suite = self.drawer.suite;
+        call!(drawer_suite.DrawPNGImageCentered(
+            message.drawer,
+            drawn.png.as_ptr(),
+            drawn.png.len() as u32,
+            &drawn.rect
+        ));
+    }
+}
+
+/// The part of `pixels` the draw handlers drew in, as a PNG, with where it goes in the view;
+/// none when they drew nothing.
+fn encode(view: View, pixels: &Pixels) -> Option<Drawn> {
+    let (width, height) = (usize::from(pixels.width()), usize::from(pixels.height()));
+    let rgba = pixels.rgba();
+    let alpha = |x: usize, y: usize| rgba.get((y * width + x) * 4 + 3).copied().unwrap_or(0);
+    let rows: Vec<usize> = (0..height)
+        .filter(|&y| (0..width).any(|x| alpha(x, y) != 0))
+        .collect();
+    let (&top, &bottom) = (rows.first()?, rows.last()?);
+    let left = (0..width).find(|&x| (top..=bottom).any(|y| alpha(x, y) != 0))?;
+    let right = (0..width)
+        .rev()
+        .find(|&x| (top..=bottom).any(|y| alpha(x, y) != 0))?;
+    // Straight alpha, as PNGs have it:
+    let mut samples = Vec::with_capacity((right - left + 1) * (bottom - top + 1) * 4);
+    for y in top..=bottom {
+        for pixel in rgba
+            .get((y * width + left) * 4..(y * width + right + 1) * 4)?
+            .as_chunks::<4>()
+            .0
+        {
+            let a = pixel[3];
+            let straight = |c: u8| {
+                if a == 0 {
+                    0
+                } else {
+                    ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
+                }
+            };
+            samples.extend([
+                straight(pixel[0]),
+                straight(pixel[1]),
+                straight(pixel[2]),
+                a,
+            ]);
+        }
+    }
+    let mut png = Vec::new();
+    craft_png::write_8bit(
+        &mut png,
+        (right - left + 1) as u32,
+        (bottom - top + 1) as u32,
+        craft_png::Layout::Rgba,
+        &samples,
+    )
+    .ok()?;
+    let ratio = view.pixel_ratio;
+    let point = |pixel: usize| (pixel as f64 / ratio).round() as i32;
+    let rect = sdk::AIRect {
+        left: point(left),
+        top: point(top),
+        right: point(right + 1),
+        bottom: point(bottom + 1),
+    };
+    Some(Drawn { view, png, rect })
+}

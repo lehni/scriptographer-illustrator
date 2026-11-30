@@ -14,13 +14,12 @@ use illustrator_sdk as sdk;
 use serde_json::{Value, json};
 
 use crate::console::Console;
-use crate::suites::{Suites, call, check, error_name};
+use crate::suites::{OptionalSuite, Suites, call, check, error_name};
 use crate::unicode::UnicodeString;
 
 pub struct Control {
-    /// The timer suite, which only the channel needs: released when it's dropped.
-    basic: &'static sdk::SPBasicSuite,
-    timer_version: u32,
+    /// The timer suite, which only the channel needs.
+    _timer: OptionalSuite<sdk::AITimerSuite>,
     listener: TcpListener,
     connections: Vec<Connection>,
 }
@@ -48,36 +47,26 @@ impl Control {
         listener
             .set_nonblocking(true)
             .map_err(|error| error.to_string())?;
-        let basic = suites.basic;
-        // Illustrator 2026 may have an older version than the SDK's; `AddTimer` is the same in both:
-        let mut acquired = None;
-        for version in [sdk::kAITimerSuiteVersion, sdk::kAITimerSuiteVersion - 1] {
-            let mut pointer = std::ptr::null();
-            if call!(basic.AcquireSuite(sdk::kAITimerSuite.as_ptr(), version as i32, &mut pointer))
-                == 0
-                && !pointer.is_null()
-            {
-                acquired = Some((version, pointer));
-                break;
-            }
-        }
-        let (timer_version, pointer) = acquired.ok_or("the timer suite isn't there")?;
-        let control = Self {
-            basic,
-            timer_version,
-            listener,
-            connections: Vec::new(),
-        };
-        // SAFETY: Illustrator's timer suite, which it keeps until `Drop` releases it.
-        let timer: &sdk::AITimerSuite = unsafe { &*pointer.cast() };
+        let timer = OptionalSuite::<sdk::AITimerSuite>::acquire(
+            suites.basic,
+            sdk::kAITimerSuite,
+            sdk::kAITimerSuiteVersion,
+        )
+        .ok_or("the timer suite isn't there")?;
+        let timer_suite = timer.suite;
         let mut handle = std::ptr::null_mut();
-        check(call!(timer.AddTimer(
+        check(call!(timer_suite.AddTimer(
             plugin,
             c"Scriptographer Control".as_ptr(),
             PERIOD,
             &mut handle
         )))
         .map_err(|error| format!("the timer: {}", error_name(error)))?;
+        let control = Self {
+            _timer: timer,
+            listener,
+            connections: Vec::new(),
+        };
         Ok(Some(control))
     }
 
@@ -121,13 +110,6 @@ impl Control {
             }
             true
         });
-    }
-}
-
-impl Drop for Control {
-    fn drop(&mut self) {
-        let basic = self.basic;
-        call!(basic.ReleaseSuite(sdk::kAITimerSuite.as_ptr(), self.timer_version as i32));
     }
 }
 

@@ -219,7 +219,7 @@ fn get_children(
     Ok(Value::Js(result))
 }
 
-/// `host.getContent(key)`: the item's content as Paper.js JSON.
+/// `host.getContent(key)`: the item's content as Paper.js JSON, with its script effects.
 fn get_content(
     call: &mut dyn Call<Handle>,
     _this: &Value<Handle>,
@@ -227,7 +227,7 @@ fn get_content(
 ) -> Result<Value<Handle>, Error> {
     let art = art_arg(call, args, "getContent")?
         .ok_or_else(|| Error::Script("getContent: no key".into()))?;
-    let json = with_bridge(call, |bridge| read::content(&bridge.suites, art))?
+    let json = with_bridge(call, |bridge| read::with_effects(&bridge.suites, art))?
         .map_err(sdk_error("getContent"))?;
     Ok(Value::String(json.to_string()))
 }
