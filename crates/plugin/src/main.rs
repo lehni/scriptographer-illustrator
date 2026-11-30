@@ -354,10 +354,11 @@ fn show_panel(at: usize) {
     });
 }
 
-/// After the console ran something: shows the palettes the script opened or changed, and draws
-/// the panels again. Skipped while the plug-in's state is in use further up, as when a panel
-/// draws for the first time while it's being made.
+/// After the console ran something: gives art the script effects the run gave it, shows the
+/// palettes the script opened or changed, and draws the panels again. Skipped while the plug-in's
+/// state is in use further up, as when a panel draws for the first time while it's being made.
 pub fn after_console() {
+    give_effects();
     PLUGIN.with(|state| {
         let Ok(mut state) = state.try_borrow_mut() else {
             return;
@@ -381,6 +382,41 @@ pub fn after_console() {
         }
     });
     repaint();
+}
+
+/// Gives art the script effects the console's last run gave it, now that the console is free for
+/// Illustrator to run them.
+fn give_effects() {
+    let Some((suites, plugin, console)) = PLUGIN.with(|state| {
+        let state = state.try_borrow().ok()?;
+        let plugin = state.as_ref()?;
+        Some((plugin.suites, plugin.plugin, plugin.console.clone()?))
+    }) else {
+        return;
+    };
+    let Some(pending) = console
+        .try_borrow_mut()
+        .ok()
+        .map(|mut console| console.take_pending_effects())
+    else {
+        return;
+    };
+    if pending.is_empty() {
+        return;
+    }
+    let _context = suites::AppContext::push(&suites, plugin);
+    let failed: Vec<_> = pending
+        .into_iter()
+        .filter_map(|(art, effects)| {
+            let effects = effects.as_array().cloned().unwrap_or_default();
+            effects::set_art_effects(&suites, art, &effects).err()
+        })
+        .collect();
+    if let Ok(mut console) = console.try_borrow_mut() {
+        for error in failed {
+            console.report(error);
+        }
+    }
 }
 
 /// The user closed a palette's panel: the script's palette closes.

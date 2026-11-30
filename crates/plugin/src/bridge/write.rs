@@ -88,8 +88,13 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
         return art_of(call, key);
     }
     let art = with_bridge(call, |bridge| new_art(&bridge.suites, &class, order, prep))??;
-    let key = with_bridge(call, |bridge| bridge.keys.key(art))?
-        .map_err(|error| sdk_error(error, "keying art"))?;
+    let key = with_bridge(call, |bridge| {
+        bridge
+            .current_keys()
+            .ok_or(sdk::kSPBadParameterError)
+            .and_then(|keys| keys.key(art))
+    })?
+    .map_err(|error| sdk_error(error, "keying art"))?;
     call.set(item, "key", &Value::Number(key))?;
     match class.as_str() {
         "Path" => write_path(call, item, art, true)?,
@@ -447,12 +452,13 @@ fn write_attributes(
     };
     let effects = effects(call, item)?;
     with_bridge(call, |bridge| {
-        // Only when they changed, as setting them makes Illustrator draw them again:
+        // Only when they changed, as setting them makes Illustrator draw them again, which runs
+        // the scripts' effects: once the script's run is over (`Bridge::pending_effects`).
         if crate::effects::art_effects(&bridge.suites, art)
             .map_err(|error| sdk_error(error, "reading effects"))?
             != effects
         {
-            crate::effects::set_art_effects(&bridge.suites, art, &effects)?;
+            bridge.pending_effects.push((art, effects));
         }
         let art_suite = bridge.suites.art;
         let mut attributes = 0;
@@ -525,7 +531,9 @@ fn key_of(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<f64>, Err
 }
 
 fn art_of(call: &mut dyn Call<Handle>, key: f64) -> Result<Option<sdk::AIArtHandle>, Error> {
-    with_bridge(call, |bridge: &mut Bridge| bridge.keys.art(key))
+    with_bridge(call, |bridge: &mut Bridge| {
+        bridge.current_keys().and_then(|keys| keys.art(key))
+    })
 }
 
 fn children(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Vec<Handle>, Error> {

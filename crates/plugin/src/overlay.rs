@@ -140,7 +140,7 @@ impl Overlay {
             return;
         };
         let drawer_suite = self.drawer.suite;
-        call!(drawer_suite.DrawPNGImageCentered(
+        call!(drawer_suite.DrawPNGImageCenteredUnscaled(
             message.drawer,
             drawn.png.as_ptr(),
             drawn.png.len() as u32,

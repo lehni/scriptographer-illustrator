@@ -283,6 +283,18 @@ impl Console {
         self.redraw_overlay();
     }
 
+    /// The script effects the last run gave art, for the host to give once the console is free, as
+    /// Illustrator runs them right away.
+    pub fn take_pending_effects(&mut self) -> Vec<(sdk::AIArtHandle, Json)> {
+        bridge::with(&self.runtime, |bridge| {
+            std::mem::take(&mut bridge.pending_effects)
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(art, effects)| (art, Json::Array(effects)))
+        .collect()
+    }
+
     /// Whether the script opened or changed palettes the host hasn't shown yet.
     pub fn has_palettes_to_show(&self) -> bool {
         !self.palettes.is_empty()

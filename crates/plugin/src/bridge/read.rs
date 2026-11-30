@@ -15,6 +15,16 @@ const LAYER: u8 = 0;
 const GROUP: u8 = 1;
 const PATH: u8 = 2;
 const COMPOUND_PATH: u8 = 3;
+
+/// Record flags for `project.invalidate()`: the item's own content changed, and a container's
+/// child list.
+pub const CONTENT_CHANGED: u16 = 16;
+pub const CHILDREN_CHANGED: u16 = 32;
+
+/// Whether art of `kind` has children.
+pub fn is_container(kind: u8) -> bool {
+    matches!(kind, LAYER | GROUP | COMPOUND_PATH)
+}
 const HOST_ITEM: u8 = 4;
 
 /// Record flags, as Paper.js reads them.

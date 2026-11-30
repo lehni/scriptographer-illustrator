@@ -52,6 +52,13 @@ impl Keys {
         check(call!(utils.GetReferencedArt(reference, &mut art))).ok()?;
         (!art.is_null()).then_some(art)
     }
+
+    /// The art of every key whose art still exists.
+    pub fn arts(&self) -> Vec<sdk::AIArtHandle> {
+        (0..self.entries.len())
+            .filter_map(|key| self.art(key as f64))
+            .collect()
+    }
 }
 
 impl Drop for Keys {
