@@ -22,13 +22,31 @@ pub const MISSING: sdk::ASErr = i32::from_be_bytes(*b"!FNC");
 /// What the plug-in returns when it panicked: an SDK error (`'!PNC'`) of our own.
 pub const PANICKED: sdk::ASErr = i32::from_be_bytes(*b"!PNC");
 
+/// Turns an SDK error code into a `Result`.
+pub fn check(error: sdk::ASErr) -> Result<(), sdk::ASErr> {
+    if error == 0 { Ok(()) } else { Err(error) }
+}
+
 pub struct Suites {
     pub basic: &'static sdk::SPBasicSuite,
     pub access: &'static sdk::SPAccessSuite,
+    pub notifier: &'static sdk::AINotifierSuite,
+    pub unicode_string: &'static sdk::AIUnicodeStringSuite,
+    pub menu: &'static sdk::AIMenuSuite,
+    pub panel: &'static sdk::AIPanelSuite,
 }
 
 /// The name and version of each suite, as `Suites` holds them, to acquire and release them.
-const SUITES: [(&CStr, u32); 1] = [(sdk::kSPAccessSuite, sdk::kSPAccessSuiteVersion)];
+const SUITES: [(&CStr, u32); 5] = [
+    (sdk::kSPAccessSuite, sdk::kSPAccessSuiteVersion),
+    (sdk::kAINotifierSuite, sdk::kAINotifierSuiteVersion),
+    (
+        sdk::kAIUnicodeStringSuite,
+        sdk::kAIUnicodeStringSuiteVersion,
+    ),
+    (sdk::kAIMenuSuite, sdk::kAIMenuSuiteVersion),
+    (sdk::kAIPanelSuite, sdk::kAIPanelSuiteVersion),
+];
 
 impl Suites {
     /// Acquires every suite, or names the first one Illustrator doesn't have.
@@ -51,6 +69,10 @@ impl Suites {
             Ok(Self {
                 basic,
                 access: &*pointers[0].cast(),
+                notifier: &*pointers[1].cast(),
+                unicode_string: &*pointers[2].cast(),
+                menu: &*pointers[3].cast(),
+                panel: &*pointers[4].cast(),
             })
         }
     }

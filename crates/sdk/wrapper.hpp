@@ -10,3 +10,5 @@
 #include "AINotifier.h"
 #include "AIRuntime.h"
 #include "AIUITheme.h"
+#include "AIMenu.h"
+#include "AIMenuGroups.h"

@@ -45,6 +45,7 @@ fn generate(api: &Path, out: &Path) -> Result<(), String> {
         )
         .allowlist_type("(SP|AI)\\w*(Suite|Message|MessageData|Ref|Handle)")
         .allowlist_var("k(SP|AI|CallerAI|SelectorAI)\\w*")
+        .allowlist_var("k\\w*MenuGroup")
         .allowlist_var("CONSTANT_k\\w*")
         .parse_callbacks(Box::new(Constants))
         .opaque_type("std::.*")
