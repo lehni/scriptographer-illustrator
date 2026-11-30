@@ -47,8 +47,8 @@ fn generate(api: &Path, out: &Path) -> Result<(), String> {
         .allowlist_var("k(SP|AI|CallerAI|SelectorAI)\\w*")
         .allowlist_var("k\\w*MenuGroup")
         .allowlist_type("AIArtType")
-        .allowlist_type("AIArtUserAttr|AIArtBoundsOptions|AIEventModifersValue|AIStyleFilterPreferredInputArtType|AIStyleFilterFlags|AIUIThemeSelector|AIUIComponentColor|AIToolOptions|AITimerOptions|AITransformArtOptions|AIRealMatrix|AIDrawArtData|AIDrawArtOutputTypeValue|AIDrawArtFlagsValue|AIColorConvertOptions")
-        .allowlist_var("kNoTool|kToolWants\\w*")
+        .allowlist_type("AIArtUserAttr|AIArtBoundsOptions|AIEventModifersValue|AIStyleFilterPreferredInputArtType|AIStyleFilterFlags|AIUIThemeSelector|AIUIComponentColor|AIToolOptions|AITimerOptions|AITransformArtOptions|AIRealMatrix|AIDrawArtData|AIDrawArtOutputTypeValue|AIDrawArtFlagsValue|AIColorConvertOptions|AIGradientStop|AIGradientStyle")
+        .allowlist_var("kNoTool|kToolWants\\w*|k(Linear|Radial)Gradient")
         // The text engine's suites, which have no prefix:
         .allowlist_type("(ATE::)?(TextRange|TextRunsIterator|TextFramesIterator|CharFeatures|ParaFeatures[12]?|Story|TextFrame|Font|ApplicationPaint)Suite|AITextType|(ATE::)?(ParagraphJustification|FrameAlignment)")
         .allowlist_var("k(TextRange|TextRunsIterator|TextFramesIterator|CharFeatures|ParaFeatures|Story|TextFrame|Font|ApplicationPaint)Suite\\w*")

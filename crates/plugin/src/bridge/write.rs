@@ -593,13 +593,13 @@ fn write_style(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(
         call!(style_suite.GetPathStyle(art, &mut style, &mut has_advanced_fill)),
         "reading a style",
     )?;
-    let before = paint(&style);
-    let fill = color(&props["fillColor"]);
+    let before = paint(suites, &style);
+    let fill = color(suites, &props["fillColor"]);
     style.fillPaint = fill.is_some() as _;
     if let Some(fill) = fill {
         style.fill.color = fill;
     }
-    let stroke = color(&props["strokeColor"]);
+    let stroke = color(suites, &props["strokeColor"]);
     style.strokePaint = stroke.is_some() as _;
     if let Some(stroke) = stroke {
         style.stroke.color = stroke;
@@ -629,8 +629,16 @@ fn write_style(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(
     stroke.dash.array = [0.0; 6];
     stroke.dash.array[..dashes.len()].copy_from_slice(&dashes);
     stroke.dash.offset = props["dashOffset"].as_f64().unwrap_or(0.0) as f32;
-    // Only a change: setting it gives the art a new style, whose effects draw again.
-    if paint(&style) == before {
+    // Only a change: setting it gives the art a new style, whose effects draw again. The
+    // gradients made for an unchanged style go again:
+    if paint(suites, &style) == before {
+        let gradient_suite = suites.gradient;
+        for ai_color in [&style.fill.color, &style.stroke.color] {
+            if ai_color.kind == sdk::AIColorTag_kGradient {
+                // The union's field is the one `kind` names; `call!` reads it unsafely.
+                call!(gradient_suite.DeleteGradient(ai_color.c.b.gradient));
+            }
+        }
         return Ok(());
     }
     sdk_result(
@@ -640,11 +648,11 @@ fn write_style(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(
 }
 
 /// What of `style` Paper.js writes, to compare.
-fn paint(style: &sdk::AIPathStyle) -> Json {
+fn paint(suites: &Suites, style: &sdk::AIPathStyle) -> Json {
     let (fill, stroke) = (&style.fill, &style.stroke);
     json!([
-        (style.fillPaint != 0).then(|| super::read::color(&fill.color)),
-        (style.strokePaint != 0).then(|| super::read::color(&stroke.color)),
+        (style.fillPaint != 0).then(|| super::read::color(suites, &fill.color)),
+        (style.strokePaint != 0).then(|| super::read::color(suites, &stroke.color)),
         stroke.width,
         stroke.cap,
         stroke.join,
@@ -654,8 +662,9 @@ fn paint(style: &sdk::AIPathStyle) -> Json {
     ])
 }
 
-/// A colour as Paper.js writes it: RGB components, or its type and components (`["gray", 0.5]`).
-pub(super) fn color(json: &Json) -> Option<sdk::AIColor> {
+/// A colour as Paper.js writes it: RGB components, or its type and components (`["gray", 0.5]`),
+/// or a gradient, which becomes a new gradient of the document's.
+pub(super) fn color(suites: &Suites, json: &Json) -> Option<sdk::AIColor> {
     let mut values = json.as_array()?.as_slice();
     // Outside a dictionary, Paper.js names the class first:
     if values.first().and_then(Json::as_str) == Some("Color") {
@@ -665,6 +674,9 @@ pub(super) fn color(json: &Json) -> Option<sdk::AIColor> {
         Json::String(kind) => (kind.as_str(), &values[1..]),
         _ => ("rgb", values),
     };
+    if kind == "gradient" {
+        return gradient(suites, components);
+    }
     let number = |index: usize| components.get(index).and_then(Json::as_f64);
     let mut color = sdk::AIColor::default();
     match kind {
@@ -686,6 +698,85 @@ pub(super) fn color(json: &Json) -> Option<sdk::AIColor> {
         _ => return None,
     }
     Some(color)
+}
+
+/// A gradient colour from Paper.js's `[["Gradient", stops, radial], origin, destination,
+/// highlight]`, each stop its colour, with its opacity, and its offset.
+fn gradient(suites: &Suites, values: &[Json]) -> Option<sdk::AIColor> {
+    let mut definition = values.first()?.as_array()?.as_slice();
+    if definition.first().and_then(Json::as_str) == Some("Gradient") {
+        definition = &definition[1..];
+    }
+    let stops = definition.first()?.as_array()?;
+    let radial = definition.get(1).and_then(Json::as_bool) == Some(true);
+    // Paper.js's y is Illustrator's, negated:
+    let point = |index: usize| -> Option<(f64, f64)> {
+        let point = values.get(index)?.as_array()?;
+        Some((point.first()?.as_f64()?, -point.get(1)?.as_f64()?))
+    };
+    let (origin, destination) = (point(1)?, point(2)?);
+    let polar = |(x, y): (f64, f64)| {
+        let (dx, dy) = (x - origin.0, y - origin.1);
+        (dy.atan2(dx).to_degrees(), dx.hypot(dy))
+    };
+    let (angle, length) = polar(destination);
+    let gradient_suite = suites.gradient;
+    let mut handle = std::ptr::null_mut();
+    check(call!(gradient_suite.NewGradient(&mut handle))).ok()?;
+    let kind = if radial {
+        sdk::kRadialGradient
+    } else {
+        sdk::kLinearGradient
+    };
+    call!(gradient_suite.SetGradientType(handle, kind as i16));
+    // A new gradient has two stops, which the first ones replace:
+    let last = stops.len().saturating_sub(1).max(1);
+    for (n, stop) in stops.iter().enumerate() {
+        let stop_color = stop.get(0).unwrap_or(stop);
+        let offset = stop.get(1).and_then(Json::as_f64);
+        let mut ai_stop = sdk::AIGradientStop {
+            midPoint: 50.0,
+            rampPoint: offset.unwrap_or(n as f64 / last as f64) * 100.0,
+            color: color(suites, stop_color).unwrap_or_default(),
+            opacity: stop_color.get(3).and_then(Json::as_f64).unwrap_or(1.0),
+        };
+        if n < 2 {
+            call!(gradient_suite.SetNthGradientStop(handle, n as i16, &mut ai_stop));
+        } else {
+            call!(gradient_suite.InsertGradientStop(handle, n as i16, &mut ai_stop));
+        }
+    }
+    let (hilite_angle, hilite_length) = match point(3) {
+        Some(highlight) if radial && length > 0.0 => {
+            let (angle, distance) = polar(highlight);
+            (angle, distance / length)
+        }
+        _ => (0.0, 0.0),
+    };
+    let mut ai_color = sdk::AIColor {
+        kind: sdk::AIColorTag_kGradient,
+        ..Default::default()
+    };
+    ai_color.c.b = sdk::AIGradientStyle {
+        gradient: handle,
+        gradientOrigin: sdk::AIRealPoint {
+            h: origin.0,
+            v: origin.1,
+        },
+        gradientAngle: angle,
+        gradientLength: length,
+        matrix: sdk::AIRealMatrix {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            tx: 0.0,
+            ty: 0.0,
+        },
+        hiliteAngle: hilite_angle,
+        hiliteLength: hilite_length,
+    };
+    Some(ai_color)
 }
 
 /// Writes whether `item` is visible, locked and selected, and its name.
@@ -825,10 +916,40 @@ fn children(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Vec<Handle>, E
         .collect()
 }
 
-/// The item as Paper.js JSON (`exportJSON()`).
+/// The item as Paper.js JSON (`exportJSON()`), with what it shares (gradients, symbols) in place
+/// of the references to it.
 fn export(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Json, Error> {
     let json = method(call, item, "exportJSON", &[])?;
-    serde_json::from_str(&call.to_string(&json)?).map_err(|error| Error::Script(error.to_string()))
+    let json: Json = serde_json::from_str(&call.to_string(&json)?)
+        .map_err(|error| Error::Script(error.to_string()))?;
+    // Paper.js puts what's shared in a dictionary first: `[["dictionary", {...}], item]`.
+    match json.as_array().map(Vec::as_slice) {
+        Some([Json::Array(dictionary), item])
+            if dictionary.first().and_then(Json::as_str) == Some("dictionary") =>
+        {
+            let entries = dictionary.get(1).cloned().unwrap_or_default();
+            Ok(inlined(item, &entries))
+        }
+        _ => Ok(json),
+    }
+}
+
+/// `json` with its references to the `dictionary`'s entries (`["#3"]`) replaced by them.
+fn inlined(json: &Json, dictionary: &Json) -> Json {
+    match json {
+        Json::Array(items) => match items.as_slice() {
+            [Json::String(reference)] if reference.starts_with('#') => {
+                inlined(&dictionary[reference.as_str()], dictionary)
+            }
+            _ => Json::Array(items.iter().map(|item| inlined(item, dictionary)).collect()),
+        },
+        Json::Object(map) => Json::Object(
+            map.iter()
+                .map(|(key, value)| (key.clone(), inlined(value, dictionary)))
+                .collect(),
+        ),
+        _ => json.clone(),
+    }
 }
 
 fn sdk_result(error: sdk::ASErr, doing: &str) -> Result<(), Error> {

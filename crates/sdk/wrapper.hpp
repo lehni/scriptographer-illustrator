@@ -31,6 +31,7 @@
 #include "AIDocumentList.h"
 #include "AIArtStyle.h"
 #include "AIArtStyleParser.h"
+#include "AIGradient.h"
 #include "AIAnnotator.h"
 #include "AIAnnotatorDrawer.h"
 #include "AIDrawArt.h"

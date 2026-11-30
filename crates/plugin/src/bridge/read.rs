@@ -290,7 +290,7 @@ fn style(
         &mut has_advanced_fill
     )))?;
     let fill = if style.fillPaint != 0 {
-        color(&style.fill.color)
+        color(suites, &style.fill.color)
     } else {
         Json::Null
     };
@@ -300,7 +300,7 @@ fn style(
         return Ok(());
     }
     let stroke = &style.stroke;
-    props.insert("strokeColor".into(), color(&stroke.color));
+    props.insert("strokeColor".into(), color(suites, &stroke.color));
     props.insert("strokeWidth".into(), json!(stroke.width));
     let cap = match stroke.cap {
         sdk::AILineCap_kAIRoundCap => "round",
@@ -321,9 +321,9 @@ fn style(
     Ok(())
 }
 
-/// A colour as Paper.js writes it: RGB components, or `["gray", lightness]`. CMYK becomes RGB;
-/// spot colours, patterns and gradients aren't read yet (null).
-pub fn color(color: &sdk::AIColor) -> Json {
+/// A colour as Paper.js writes it: RGB components, `["gray", lightness]`, or a gradient. CMYK
+/// becomes RGB; spot colours and patterns aren't read yet (null).
+pub fn color(suites: &Suites, color: &sdk::AIColor) -> Json {
     // SAFETY: the union's field is the one `kind` names.
     unsafe {
         match color.kind {
@@ -336,9 +336,67 @@ pub fn color(color: &sdk::AIColor) -> Json {
                 let channel = |c: f64| (1.0 - c) * (1.0 - f.black);
                 json!([channel(f.cyan), channel(f.magenta), channel(f.yellow)])
             }
+            sdk::AIColorTag_kGradient => gradient(suites, &color.c.b).unwrap_or(Json::Null),
             _ => Json::Null,
         }
     }
+}
+
+/// A gradient colour as Paper.js writes it: `["gradient", ["Gradient", stops, radial], origin,
+/// destination, highlight]`, each stop its colour, with its opacity, and its offset, and the
+/// points in Paper.js's coordinates.
+fn gradient(suites: &Suites, style: &sdk::AIGradientStyle) -> Option<Json> {
+    let gradient_suite = suites.gradient;
+    let (mut kind, mut count) = (0, 0);
+    check(call!(
+        gradient_suite.GetGradientType(style.gradient, &mut kind)
+    ))
+    .ok()?;
+    check(call!(
+        gradient_suite.GetGradientStopCount(style.gradient, &mut count)
+    ))
+    .ok()?;
+    let mut stops = Vec::new();
+    for n in 0..count {
+        let mut stop = sdk::AIGradientStop::default();
+        check(call!(gradient_suite.GetNthGradientStop(
+            style.gradient,
+            n,
+            &mut stop
+        )))
+        .ok()?;
+        let mut stop_color = color(suites, &stop.color);
+        if stop.opacity < 1.0
+            && let Some(components) = stop_color.as_array_mut()
+        {
+            components.push(json!(stop.opacity));
+        }
+        stops.push(json!([stop_color, stop.rampPoint / 100.0]));
+    }
+    let radial = kind == sdk::kRadialGradient as i16;
+    // Illustrator's origin, angle and length, and its highlight's, in the gradient's matrix:
+    let at = |angle: f64, length: f64| {
+        let radians = angle.to_radians();
+        let o = style.gradientOrigin;
+        (o.h + length * radians.cos(), o.v + length * radians.sin())
+    };
+    let m = &style.matrix;
+    let point = |(x, y): (f64, f64)| json!([m.a * x + m.c * y + m.tx, -(m.b * x + m.d * y + m.ty)]);
+    let origin = point(at(0.0, 0.0));
+    let destination = point(at(style.gradientAngle, style.gradientLength));
+    let mut json = vec![
+        json!("gradient"),
+        json!(["Gradient", stops, radial]),
+        origin,
+        destination,
+    ];
+    if radial && style.hiliteLength != 0.0 {
+        json.push(point(at(
+            style.hiliteAngle,
+            style.hiliteLength * style.gradientLength,
+        )));
+    }
+    Some(Json::Array(json))
 }
 
 /// The boxes of `art`, as Paper.js reads them: bounds, stroke bounds and handle bounds, each as

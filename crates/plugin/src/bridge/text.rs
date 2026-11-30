@@ -60,8 +60,10 @@ thread_local! {
 }
 
 impl TextSuites {
-    fn acquire(basic: &'static sdk::SPBasicSuite) -> Option<Self> {
+    fn acquire(suites: Suites) -> Option<Self> {
+        let basic = suites.basic;
         Some(Self {
+            suites,
             frame: OptionalSuite::acquire(
                 basic,
                 sdk::kAITextFrameSuite,
@@ -123,7 +125,7 @@ impl TextSuites {
 /// Runs `f` with the text suites; none when Illustrator lacks one.
 fn with<R>(suites: &Suites, f: impl FnOnce(&TextSuites) -> R) -> Option<R> {
     TEXT.with_borrow_mut(|text| {
-        text.get_or_insert_with(|| TextSuites::acquire(suites.basic))
+        text.get_or_insert_with(|| TextSuites::acquire(*suites))
             .as_ref()
             .map(f)
     })
@@ -456,7 +458,7 @@ impl TextSuites {
         let converted = call!(ai_paint.GetAIColor(paint, &mut color));
         release!(paint_suite.Release(paint));
         if converted == 0 {
-            super::read::color(&color)
+            super::read::color(&self.suites, &color)
         } else {
             Json::Null
         }
@@ -896,7 +898,11 @@ impl TextSuites {
         for fill in [true, false] {
             let key = if fill { "fillColor" } else { "strokeColor" };
             if props.get(key).is_some() {
-                self.write_paint(features, fill, super::write::color(&props[key]))?;
+                self.write_paint(
+                    features,
+                    fill,
+                    super::write::color(&self.suites, &props[key]),
+                )?;
             }
         }
         if let Some(width) = props["strokeWidth"].as_f64() {
