@@ -701,9 +701,21 @@ fn write_attributes(
         Value::String(name) => name,
         _ => String::new(),
     };
+    // Paper.js's text wrap is Illustrator's: the text of the area text below it flows around it.
+    let wrap = match call.get(item, "textWrap")? {
+        Value::Js(wrap) => {
+            let offset = call.get(&wrap, "offset")?;
+            let invert = call.get(&wrap, "invert")?;
+            Some((call.to_number(&offset)?, truthy(&invert)))
+        }
+        _ => None,
+    };
     with_bridge(call, |bridge| {
         let art_suite = bridge.suites.art;
         let mut attributes = 0;
+        if wrap.is_some() {
+            attributes |= sdk::AIArtUserAttr_kArtIsTextWrap;
+        }
         if !visible {
             attributes |= sdk::AIArtUserAttr_kArtHidden;
         }
@@ -715,11 +727,18 @@ fn write_attributes(
         }
         let which = sdk::AIArtUserAttr_kArtHidden
             | sdk::AIArtUserAttr_kArtLocked
-            | sdk::AIArtUserAttr_kArtSelected;
+            | sdk::AIArtUserAttr_kArtSelected
+            | sdk::AIArtUserAttr_kArtIsTextWrap;
         sdk_result(
             call!(art_suite.SetArtUserAttr(art, which as i32, attributes as i32)),
             "writing attributes",
         )?;
+        if let Some((offset, invert)) = wrap {
+            sdk_result(
+                call!(art_suite.SetArtTextWrapProperty(art, offset, u8::from(invert))),
+                "writing the text wrap",
+            )?;
+        }
         let name = UnicodeString::new(bridge.suites.unicode_string, &name);
         sdk_result(call!(art_suite.SetArtName(art, name.raw())), "naming art")
     })?
