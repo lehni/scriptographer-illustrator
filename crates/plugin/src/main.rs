@@ -638,6 +638,7 @@ fn shutdown() {
     {
         // The bridge in the console's runtime releases its UIDs with the suites:
         drop(console);
+        bridge::text::release();
         for panel in panels {
             panel.destroy(&suites);
         }

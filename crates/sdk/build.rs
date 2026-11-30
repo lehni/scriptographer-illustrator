@@ -49,6 +49,9 @@ fn generate(api: &Path, out: &Path) -> Result<(), String> {
         .allowlist_type("AIArtType")
         .allowlist_type("AIArtUserAttr|AIArtBoundsOptions|AIEventModifersValue|AIStyleFilterPreferredInputArtType|AIStyleFilterFlags|AIUIThemeSelector|AIUIComponentColor|ActionDialogStatus|AIToolOptions")
         .allowlist_var("kNoTool|kToolWants\\w*")
+        // The text engine's suites, which have no prefix:
+        .allowlist_type("(ATE::)?(TextRange|TextRunsIterator|CharFeatures|TextFrame|Font|ApplicationPaint)Suite|AITextType")
+        .allowlist_var("k(TextRange|TextRunsIterator|CharFeatures|TextFrame|Font|ApplicationPaint)Suite\\w*")
         .allowlist_var("CONSTANT_k\\w*")
         .parse_callbacks(Box::new(Constants))
         .opaque_type("std::.*")
@@ -71,7 +74,7 @@ fn generate(api: &Path, out: &Path) -> Result<(), String> {
 fn constants_header(api: &Path) -> Result<String, String> {
     let mut versions = std::collections::BTreeSet::new();
     let mut codes = std::collections::BTreeSet::new();
-    for dir in ["illustrator", "pica_sp"] {
+    for dir in ["illustrator", "pica_sp", "ate"] {
         let entries = fs::read_dir(api.join(dir)).map_err(|error| error.to_string())?;
         let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
         paths.sort();

@@ -10,11 +10,23 @@ use crate::suites::{Suites, call, check};
 use crate::unicode::UnicodeString;
 
 /// The Paper.js classes of the records' `types`.
-pub const TYPE_NAMES: [&str; 5] = ["Layer", "Group", "Path", "CompoundPath", "HostItem"];
+pub const TYPE_NAMES: [&str; 8] = [
+    "Layer",
+    "Group",
+    "Path",
+    "CompoundPath",
+    "HostItem",
+    "PointText",
+    "AreaText",
+    "PathText",
+];
 const LAYER: u8 = 0;
 const GROUP: u8 = 1;
 const PATH: u8 = 2;
 const COMPOUND_PATH: u8 = 3;
+pub const POINT_TEXT: u8 = 5;
+pub const AREA_TEXT: u8 = 6;
+pub const PATH_TEXT: u8 = 7;
 
 /// Record flags for `project.invalidate()`: the item's own content changed, and a container's
 /// child list.
@@ -115,6 +127,7 @@ pub fn kind(suites: &Suites, art: sdk::AIArtHandle) -> Result<u8, sdk::ASErr> {
         }
         sdk::AIArtType_kPathArt => PATH,
         sdk::AIArtType_kCompoundPathArt => COMPOUND_PATH,
+        sdk::AIArtType_kTextFrameArt => super::text::kind(suites, art).unwrap_or(HOST_ITEM),
         _ => HOST_ITEM,
     })
 }
@@ -192,6 +205,10 @@ pub fn content(suites: &Suites, art: sdk::AIArtHandle) -> Result<Json, sdk::ASEr
             props.insert("children".into(), Json::Array(children));
             json!(["CompoundPath", props])
         }
+        kind @ (POINT_TEXT | AREA_TEXT | PATH_TEXT) => json!([
+            TYPE_NAMES[usize::from(kind)],
+            super::text::properties(suites, art, kind)?
+        ]),
         _ => json!(["HostItem", {}]),
     })
 }
@@ -226,7 +243,10 @@ pub fn tree(suites: &Suites, art: sdk::AIArtHandle) -> Result<Option<Json>, sdk:
 }
 
 /// A path's segments, as Paper.js writes them (handles relative), and whether it's closed.
-fn path_geometry(suites: &Suites, art: sdk::AIArtHandle) -> Result<Map<String, Json>, sdk::ASErr> {
+pub fn path_geometry(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+) -> Result<Map<String, Json>, sdk::ASErr> {
     let path_suite = suites.path;
     let mut count = 0;
     check(call!(path_suite.GetPathSegmentCount(art, &mut count)))?;
@@ -303,7 +323,7 @@ fn style(
 
 /// A colour as Paper.js writes it: RGB components, or `["gray", lightness]`. CMYK becomes RGB;
 /// spot colours, patterns and gradients aren't read yet (null).
-fn color(color: &sdk::AIColor) -> Json {
+pub fn color(color: &sdk::AIColor) -> Json {
     // SAFETY: the union's field is the one `kind` names.
     unsafe {
         match color.kind {

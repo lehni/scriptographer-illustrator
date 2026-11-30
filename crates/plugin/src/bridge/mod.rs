@@ -4,6 +4,7 @@
 
 mod keys;
 pub mod read;
+pub mod text;
 pub mod write;
 
 use std::cell::RefCell;

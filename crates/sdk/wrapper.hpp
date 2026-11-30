@@ -35,3 +35,7 @@
 #include "AIAnnotator.h"
 #include "AIAnnotatorDrawer.h"
 #include "AIDocumentView.h"
+#include "AITextFrame.h"
+#include "AIATEPaint.h"
+#include "AIFont.h"
+#include "ATESuites.h"
