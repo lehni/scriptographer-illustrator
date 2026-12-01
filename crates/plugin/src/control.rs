@@ -11,7 +11,8 @@
 //! script what the user does with its tool (`select`, `deselect`, `down`, `drag`, `move`, `up`),
 //! at a point in Paper.js's coordinates with the keys held (`shift`, `control`, `alt`, `meta`),
 //! and gives what it printed; `{"method": "runFile", "path": …}` runs a script file as the panel
-//! does, and gives what it printed; `overlay` gives where the overlay shows what the scripts' draw
+//! does, and gives what it printed; `{"method": "dialog", "name": "about" | "folders"}` shows
+//! one of the panel's dialogs; `overlay` gives where the overlay shows what the scripts' draw
 //! handlers drew, as `[left, top, right, bottom]` in the view's points.
 
 use std::io::{ErrorKind, Read, Write};
@@ -175,6 +176,14 @@ fn handle(console: &mut Console, request: &Value) -> Result<Value, String> {
             let start = console.line_count();
             console.run_file(std::path::Path::new(path));
             Ok(Value::String(console.output_since(start).join("\n")))
+        }
+        Some("dialog") => {
+            match request["name"].as_str() {
+                Some("about") => crate::dialogs::show_about(),
+                Some("folders") => crate::dialogs::show_folders(),
+                other => return Err(format!("dialog: unknown name {other:?}")),
+            }
+            Ok(Value::Null)
         }
         Some("overlay") => {
             // The current document is only known in Illustrator's context:

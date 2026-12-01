@@ -83,10 +83,30 @@ fn bundle(release: bool) -> Result<(), String> {
         &contents.join("Resources/txt/IDToFile.txt"),
         b"16000.svg\t\tScriptographerTool_N@2x.svg\n16001.svg\t\tScriptographerTool_D@2x.svg\n",
     )?;
+    // The Scriptographer panel's Examples, VectorCraft's, from the checkout the runtime comes from:
+    let examples = root.join("../scriptographer-vectorcraft/assets/scriptographer/examples");
+    copy_dir(&examples, &contents.join("Resources/Examples"))?;
     run(Command::new("codesign")
         .args(["--force", "--sign", "-"])
         .arg(&bundle))?;
     println!("{}", bundle.canonicalize().unwrap_or(bundle).display());
+    Ok(())
+}
+
+/// Copies the folder `from` and what's in it to `to`.
+fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|error| format!("{}: {error}", to.display()))?;
+    for entry in fs::read_dir(from).map_err(|error| format!("{}: {error}", from.display()))? {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        if path.is_dir() {
+            copy_dir(&path, &to.join(name))?;
+        } else {
+            copy(&path, &to.join(name))?;
+        }
+    }
     Ok(())
 }
 

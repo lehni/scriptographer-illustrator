@@ -4,10 +4,13 @@
 //! bottom bar runs the selected script, opens it in its editor or shows it in its folder, and on
 //! the right shows or hides the console. The arrow keys move the selection and open and close
 //! folders, Return opens the selected script in its editor (a folder: opens or closes it) and ⌘E
-//! runs it. The folder's context menu changes it.
+//! runs it. Its folders are the script folders the user manages (`folders`), each a root of the
+//! tree; their context menu opens Manage Script Folders.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::SystemTime;
 
 use egui::{Align2, FontId, Sense, Ui, vec2};
@@ -17,7 +20,8 @@ use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
 
 use crate::console::Console;
-use crate::suites::{OptionalSuite, Suites, call, check};
+use crate::folders::{self, ScriptFolder};
+use crate::suites::{OptionalSuite, Suites, call};
 use crate::theme::Tokens;
 use crate::unicode::UnicodeString;
 use crate::widgets::{self, BUTTON, GAP};
@@ -25,13 +29,10 @@ use crate::widgets::{self, BUTTON, GAP};
 const ROW: f32 = 22.0;
 const INDENT: f32 = 14.0;
 
-/// The preference that keeps the folder.
-const PREFIX: &std::ffi::CStr = c"Scriptographer";
-const FOLDER: &std::ffi::CStr = c"scriptsFolder";
-
 pub struct Scripts {
     suites: Suites,
-    folder: Option<PathBuf>,
+    /// The script folders, which Manage Script Folders changes too.
+    folders: Rc<RefCell<Vec<ScriptFolder>>>,
     selected: Option<PathBuf>,
     open: BTreeSet<PathBuf>,
     /// Whether each script is a tool script, for the time it was last changed.
@@ -58,16 +59,20 @@ enum Action {
     Select,
     Toggle,
     Edit,
-    ChooseFolder,
+    ManageFolders,
 }
 
 impl Scripts {
-    pub fn new(suites: Suites) -> Self {
-        let folder = folder_preference(&suites).filter(|folder| folder.is_dir());
-        let open = folder.iter().cloned().collect();
+    pub fn new(suites: Suites, folders: Rc<RefCell<Vec<ScriptFolder>>>) -> Self {
+        // The folders start open:
+        let open = folders
+            .borrow()
+            .iter()
+            .map(|folder| folder.path.clone())
+            .collect();
         Self {
             suites,
-            folder,
+            folders,
             selected: None,
             open,
             tools: HashMap::new(),
@@ -78,20 +83,24 @@ impl Scripts {
 
     /// The panel. `toggle_console` shows or hides the console's panel.
     pub fn ui(&mut self, ui: &mut Ui, console: &mut Console, toggle_console: impl FnOnce()) {
-        let Some(folder) = self.folder.clone() else {
+        let shown: Vec<ScriptFolder> = (self.folders.borrow().iter())
+            .filter(|folder| folder.visible && folder.path.is_dir())
+            .cloned()
+            .collect();
+        if shown.is_empty() {
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new("Choose the folder your scripts are in.")
+                egui::RichText::new("Add the folder your scripts are in.")
                     .color(Tokens::get(ui.ctx()).text)
                     .size(12.5),
             );
             ui.add_space(4.0);
-            if ui.button("Choose Scripts Folder…").clicked() {
-                self.choose_folder();
+            if ui.button("Add Folder…").clicked() {
+                self.add_folder();
             }
             return;
-        };
-        let rows = self.rows(&folder);
+        }
+        let rows = self.rows(&shown);
         let (mut run, mut edit) = (None, None);
         let mut toggle = false;
         let mut create = None;
@@ -161,7 +170,7 @@ impl Scripts {
                                 Some(Action::Select) => self.selected = Some(entry.path.clone()),
                                 Some(Action::Toggle) => self.toggle(&entry.path),
                                 Some(Action::Edit) => edit = Some(entry.path.clone()),
-                                Some(Action::ChooseFolder) => self.choose_folder(),
+                                Some(Action::ManageFolders) => crate::dialogs::show_folders(),
                                 None => {}
                             }
                         }
@@ -180,11 +189,16 @@ impl Scripts {
                     path.parent().map(Path::to_path_buf)
                 }
             });
-            let into = into.unwrap_or(folder);
-            let made = match create {
+            // Else in the first of the user's folders, as the Examples are the plug-in's:
+            let into = into.or_else(|| {
+                (shown.iter())
+                    .find(|folder| !folder.is_examples)
+                    .map(|folder| folder.path.clone())
+            });
+            let made = into.and_then(|into| match create {
                 Create::Script => new_script(&into),
                 Create::Folder => self.new_folder(&into),
-            };
+            });
             // The new script or folder is selected, its folders open:
             if let Some(made) = made {
                 self.open
@@ -232,27 +246,35 @@ impl Scripts {
         std::fs::create_dir(&path).ok().map(|()| path)
     }
 
-    /// Asks for the scripts folder, and keeps it in Illustrator's preferences.
-    pub fn choose_folder(&mut self) {
-        if let Some(folder) = choose_folder() {
-            set_folder_preference(&self.suites, &folder);
-            self.open = BTreeSet::from([folder.clone()]);
-            self.folder = Some(folder);
-            self.selected = None;
+    /// Asks for a folder of scripts, and adds it to the script folders.
+    fn add_folder(&mut self) {
+        if let Some(path) = choose_folder() {
+            let mut folders = self.folders.borrow_mut();
+            folders.push(ScriptFolder {
+                name: file_name(&path),
+                path: path.clone(),
+                visible: true,
+                is_examples: false,
+            });
+            folders::save(&self.suites, &folders);
+            self.open.insert(path);
         }
     }
 
-    /// The visible rows: the folder, and the contents of open folders, with their depth. Listed
-    /// each time they show, as scripts change outside Illustrator.
-    fn rows(&mut self, folder: &Path) -> Vec<(usize, Entry)> {
-        let mut rows = vec![(
-            0,
-            Entry {
-                name: file_name(folder),
-                path: folder.to_path_buf(),
-                folder: true,
-            },
-        )];
+    /// The visible rows: the folders `shown`, and the contents of open folders, with their depth.
+    /// Listed each time they show, as scripts change outside Illustrator.
+    fn rows(&mut self, shown: &[ScriptFolder]) -> Vec<(usize, Entry)> {
+        let mut rows: Vec<(usize, Entry)> = shown
+            .iter()
+            .map(|folder| {
+                let entry = Entry {
+                    name: folder.name.clone(),
+                    path: folder.path.clone(),
+                    folder: true,
+                };
+                (0, entry)
+            })
+            .collect();
         let mut at = 0;
         while at < rows.len() {
             let (depth, entry) = &rows[at];
@@ -369,11 +391,11 @@ impl Scripts {
                 &entry.name,
             )
         });
-        // The folder's menu changes it:
+        // The folders' menu manages them:
         if depth == 0 {
             resp.context_menu(|ui| {
-                if ui.button("Choose Scripts Folder…").clicked() {
-                    action = Some(Action::ChooseFolder);
+                if ui.button("Manage Script Folders…").clicked() {
+                    action = Some(Action::ManageFolders);
                 }
             });
         }
@@ -450,7 +472,7 @@ impl Scripts {
     }
 }
 
-fn file_name(path: &Path) -> String {
+pub fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.to_string_lossy().into_owned(),
         |name| name.to_string_lossy().into_owned(),
@@ -519,6 +541,13 @@ fn open(path: &Path) {
     NSWorkspace::sharedWorkspace().openURL(&url(path));
 }
 
+/// Opens `url` in the browser.
+pub fn open_url(url: &str) {
+    if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
+        NSWorkspace::sharedWorkspace().openURL(&url);
+    }
+}
+
 /// Shows `path` selected in its folder, in the Finder.
 fn reveal(path: &Path) {
     NSWorkspace::sharedWorkspace()
@@ -526,7 +555,7 @@ fn reveal(path: &Path) {
 }
 
 /// Asks for a folder, in the system's open panel.
-fn choose_folder() -> Option<PathBuf> {
+pub fn choose_folder() -> Option<PathBuf> {
     let mtm = MainThreadMarker::new()?;
     let panel = NSOpenPanel::openPanel(mtm);
     panel.setCanChooseDirectories(true);
@@ -539,23 +568,4 @@ fn choose_folder() -> Option<PathBuf> {
         .URL()?
         .path()
         .map(|path| PathBuf::from(path.to_string()))
-}
-
-fn folder_preference(suites: &Suites) -> Option<PathBuf> {
-    let preference = suites.preference;
-    let mut value = UnicodeString::empty(suites.unicode_string);
-    check(call!(preference.GetUnicodeStringPreference(
-        PREFIX.as_ptr(),
-        FOLDER.as_ptr(),
-        value.raw_mut()
-    )))
-    .ok()?;
-    let text = value.text();
-    (!text.is_empty()).then(|| PathBuf::from(text))
-}
-
-fn set_folder_preference(suites: &Suites, folder: &Path) {
-    let preference = suites.preference;
-    let value = UnicodeString::new(suites.unicode_string, &folder.to_string_lossy());
-    call!(preference.PutUnicodeStringPreference(PREFIX.as_ptr(), FOLDER.as_ptr(), value.raw()));
 }

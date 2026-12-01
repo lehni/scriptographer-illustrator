@@ -8,12 +8,14 @@ use illustrator_sdk as sdk;
 
 use crate::{
     egui_view::{EguiView, Ui},
-    suites::{Suites, call, check},
+    suites::{OptionalSuite, Suites, call, check},
     unicode::UnicodeString,
 };
 
 pub struct Panel {
     panel: sdk::AIPanelRef,
+    /// Its flyout menu, if it has one, which goes with it.
+    menu: Option<sdk::AIPanelFlyoutMenuRef>,
     /// Held so the view lives as long as the panel.
     view: Retained<EguiView>,
 }
@@ -90,7 +92,42 @@ impl Panel {
         let view = EguiView::new(mtm, host.bounds(), ui);
         host.addSubview(&view);
         call!(panel_suite.Show(panel, 1));
-        Ok(Self { panel, view })
+        Ok(Self {
+            panel,
+            menu: None,
+            view,
+        })
+    }
+
+    /// Gives the panel a flyout menu of `items`, each an ID and its text, with a separator before
+    /// the ones whose text is empty; `chosen` is told the ID of the item the user picks.
+    pub fn set_menu(
+        &mut self,
+        suites: &Suites,
+        items: &[(u32, &str)],
+        chosen: sdk::AIPanelFlyoutMenuProc,
+    ) -> Result<(), sdk::ASErr> {
+        let flyout = OptionalSuite::<sdk::AIPanelFlyoutMenuSuite>::acquire(
+            suites.basic,
+            sdk::kAIPanelFlyoutMenuSuite,
+            sdk::kAIPanelFlyoutMenuSuiteVersion,
+        )
+        .ok_or(crate::suites::MISSING)?;
+        let flyout_suite = flyout.suite;
+        let mut menu = std::ptr::null_mut();
+        check(call!(flyout_suite.Create(&mut menu)))?;
+        for &(id, text) in items {
+            if text.is_empty() {
+                check(call!(flyout_suite.AppendSeparator(menu, id)))?;
+            } else {
+                let text = UnicodeString::new(suites.unicode_string, text);
+                check(call!(flyout_suite.AppendItem(menu, id, text.raw())))?;
+            }
+        }
+        self.menu = Some(menu);
+        let panel_suite = suites.panel;
+        check(call!(panel_suite.SetFlyoutMenu(self.panel, menu)))?;
+        check(call!(panel_suite.SetFlyoutMenuProc(self.panel, chosen)))
     }
 
     /// Draws the panel again, as what it shows changed outside its own events.
@@ -115,5 +152,15 @@ impl Panel {
         let panel_suite = suites.panel;
         self.view.removeFromSuperview();
         call!(panel_suite.Destroy(self.panel));
+        if let Some(menu) = self.menu
+            && let Some(flyout) = OptionalSuite::<sdk::AIPanelFlyoutMenuSuite>::acquire(
+                suites.basic,
+                sdk::kAIPanelFlyoutMenuSuite,
+                sdk::kAIPanelFlyoutMenuSuiteVersion,
+            )
+        {
+            let flyout_suite = flyout.suite;
+            call!(flyout_suite.Destroy(menu));
+        }
     }
 }

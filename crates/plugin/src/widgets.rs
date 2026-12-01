@@ -36,6 +36,10 @@ static ICONS: &[(&str, &[u8])] = icons![
     "folder-plus",
     "dc-scriptographer-tool",
     "dc-scriptographer-tool-active",
+    "eye",
+    "eye-off",
+    "chevron-up",
+    "trash-2",
 ];
 
 fn icons() -> &'static SvgIconSet {

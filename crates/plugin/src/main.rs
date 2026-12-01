@@ -5,8 +5,10 @@
 mod bridge;
 mod console;
 mod control;
+mod dialogs;
 mod effects;
 mod egui_view;
+mod folders;
 mod keys;
 mod log;
 mod overlay;
@@ -311,7 +313,9 @@ fn create_panels() -> Result<(), sdk::ASErr> {
             .as_ref()
             .map(Rc::clone)
             .map_err(|error| error.to_string());
-        let mut scripts = scripts::Scripts::new(suites);
+        let folders = Rc::new(RefCell::new(folders::load(&suites, plugin)));
+        dialogs::set_up(suites, folders.clone());
+        let mut scripts = scripts::Scripts::new(suites, folders);
         let scripts_ui = panel_ui(suites, &shown, move |ui, console| {
             let lines = console.line_count();
             scripts.ui(ui, console, || toggle_panel(1));
@@ -321,13 +325,23 @@ fn create_panels() -> Result<(), sdk::ASErr> {
             }
         });
         let console_ui = panel_ui(suites, &shown, |ui, console| console.ui(ui));
-        panels.push(Panel::create(
+        let mut scripts_panel = Panel::create(
             plugin,
             &suites,
             "com.scriptographer.panel",
             "Scriptographer",
             scripts_ui,
-        )?);
+        )?;
+        scripts_panel.set_menu(
+            &suites,
+            &[
+                (MENU_FOLDERS, "Manage Script Folders…"),
+                (MENU_REFERENCE, "Paper.js Reference…"),
+                (MENU_ABOUT, "About Scriptographer…"),
+            ],
+            Some(panel_menu),
+        )?;
+        panels.push(scripts_panel);
         panels.push(Panel::create(
             plugin,
             &suites,
@@ -339,6 +353,21 @@ fn create_panels() -> Result<(), sdk::ASErr> {
         log::line("Panels created");
         Ok(())
     })
+}
+
+/// The Scriptographer panel's menu items.
+const MENU_FOLDERS: u32 = 1;
+const MENU_REFERENCE: u32 = 2;
+const MENU_ABOUT: u32 = 3;
+
+/// The user picked item `id` of the Scriptographer panel's menu.
+extern "C" fn panel_menu(_panel: sdk::AIPanelRef, id: u32) {
+    guarded("the panel's menu", || match id {
+        MENU_FOLDERS => dialogs::show_folders(),
+        MENU_REFERENCE => scripts::open_url("https://paperjs.org/reference/"),
+        MENU_ABOUT => dialogs::show_about(),
+        _ => {}
+    });
 }
 
 /// A panel's UI, which draws in Illustrator's theme with `draw`, given the console once the
@@ -726,6 +755,7 @@ fn destroy_panels() {
         }) = state
         {
             palettes.destroy();
+            dialogs::tear_down();
             for panel in panels.drain(..) {
                 panel.destroy(suites);
             }
