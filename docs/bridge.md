@@ -21,13 +21,16 @@ Each open Illustrator document is a project whose `project.host` reads Illustrat
 In one undo step named after the script (`AIUndoSuite`):
 - inserted items: new art at their place (`NewArt` with the neighbour as `prep`), then their key set to it;
 - changed content: segments and style written again; changed attributes: visible, locked, name, opacity;
-- removed items: `DisposeArt`; reordered: `ReorderArt`.
+- removed items: `DisposeArt`; reordered: `ReorderArt`;
+- `project.currentStyle`: what the script changed of it goes to Illustrator's current style (`SetCurrentPathStyle`), which also paints the selected art, as the Swatches panel does.
 
 ## Keys
 
 Decided 2026-11-30: UIDs (`AIUIDSuite`), as art handles change across undo and made the old Scriptographer buggy. Paper.js keys are numbers, so the bridge keeps a table: each key a counter, standing for a UID (`GetArtUID`), which finds its art again through a UID reference (`AIUIDREFSuite`, `GetReferencedArt`), also after undo. Art that has no UID yet gets one when the bridge first reads it; that doesn't mark the document as modified (checked in Illustrator 2026 with a script that only reads).
 
 ## Staying current
+
+Before each run, `project.currentStyle` is Illustrator's current style (`GetCurrentPathStyle`: the selection's, or the style new art gets), so new items take it, as in Scriptographer; `project.currentTextStyle` is the Type tool's, black without a stroke.
 
 Between runs the user edits the document: on Illustrator's change notifiers (art changed, selection, undo/redo, document switch), the project is invalidated (`project.invalidate()` with the changed containers, or a full reload of the layers when it can't tell), so scripts never see stale items.
 

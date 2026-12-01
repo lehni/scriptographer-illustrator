@@ -738,41 +738,10 @@ fn write_style(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(
         "reading a style",
     )?;
     let before = paint(suites, &style);
-    let fill = color(suites, &props["fillColor"]);
-    style.fillPaint = fill.is_some() as _;
-    if let Some(fill) = fill {
-        style.fill.color = fill;
+    let mut map = sdk::AIPathStyleMap::default();
+    for key in STYLE_KEYS {
+        set_style(suites, &mut style, &mut map, key, &props[key]);
     }
-    let stroke = color(suites, &props["strokeColor"]);
-    style.strokePaint = stroke.is_some() as _;
-    if let Some(stroke) = stroke {
-        style.stroke.color = stroke;
-    }
-    let stroke = &mut style.stroke;
-    stroke.width = props["strokeWidth"].as_f64().unwrap_or(1.0);
-    stroke.cap = match props["strokeCap"].as_str() {
-        Some("round") => sdk::AILineCap_kAIRoundCap,
-        Some("square") => sdk::AILineCap_kAIProjectingCap,
-        _ => sdk::AILineCap_kAIButtCap,
-    };
-    stroke.join = match props["strokeJoin"].as_str() {
-        Some("round") => sdk::AILineJoin_kAIRoundJoin,
-        Some("bevel") => sdk::AILineJoin_kAIBevelJoin,
-        _ => sdk::AILineJoin_kAIMiterJoin,
-    };
-    stroke.miterLimit = props["miterLimit"].as_f64().unwrap_or(10.0);
-    let dashes: Vec<f32> = props["dashArray"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Json::as_f64)
-        .map(|dash| dash as f32)
-        .take(6)
-        .collect();
-    stroke.dash.length = dashes.len() as i16;
-    stroke.dash.array = [0.0; 6];
-    stroke.dash.array[..dashes.len()].copy_from_slice(&dashes);
-    stroke.dash.offset = props["dashOffset"].as_f64().unwrap_or(0.0) as f32;
     // Only a change: setting it gives the art a new style, whose effects draw again. The
     // gradients made for an unchanged style go again:
     if paint(suites, &style) == before {
@@ -789,6 +758,156 @@ fn write_style(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(
         call!(style_suite.SetPathStyle(art, &style)),
         "writing a style",
     )
+}
+
+/// Writes the style properties in `props` that the script changed in `project.currentStyle` to
+/// Illustrator's current style, which also paints the selected art, as the Swatches panel does.
+pub fn write_current_style(
+    suites: &Suites,
+    props: &serde_json::Map<String, Json>,
+) -> Result<(), Error> {
+    let style_suite = suites.path_style;
+    let mut style = sdk::AIPathStyle::default();
+    let mut map = sdk::AIPathStyleMap::default();
+    let mut has_advanced_fill = 0;
+    sdk_result(
+        call!(style_suite.GetCurrentPathStyle(
+            &mut style,
+            &mut map,
+            std::ptr::null_mut(),
+            &mut has_advanced_fill
+        )),
+        "reading the current style",
+    )?;
+    // Only what it sets counts: the rest stays as the selection has it.
+    map = sdk::AIPathStyleMap::default();
+    for (key, value) in props {
+        set_style(suites, &mut style, &mut map, key, value);
+    }
+    sdk_result(
+        call!(style_suite.SetCurrentPathStyle(&mut style, &mut map, std::ptr::null())),
+        "writing the current style",
+    )
+}
+
+/// The style properties Paper.js and Illustrator's paths share.
+pub const STYLE_KEYS: [&str; 8] = [
+    "fillColor",
+    "strokeColor",
+    "strokeWidth",
+    "strokeCap",
+    "strokeJoin",
+    "miterLimit",
+    "dashArray",
+    "dashOffset",
+];
+
+/// Sets Paper.js's style property `key` to `value` in `style`, Paper.js's default for null, and
+/// marks it in `map` as set.
+fn set_style(
+    suites: &Suites,
+    style: &mut sdk::AIPathStyle,
+    map: &mut sdk::AIPathStyleMap,
+    key: &str,
+    value: &Json,
+) {
+    let (stroke, stroke_map) = (&mut style.stroke, &mut map.stroke);
+    match key {
+        "fillColor" => {
+            let fill = color(suites, value);
+            style.fillPaint = fill.is_some() as _;
+            map.fillPaint = 1;
+            if let Some(fill) = fill {
+                style.fill.color = fill;
+                map.fill.color = color_map(&fill);
+            }
+        }
+        "strokeColor" => {
+            let color = color(suites, value);
+            style.strokePaint = color.is_some() as _;
+            map.strokePaint = 1;
+            if let Some(color) = color {
+                stroke.color = color;
+                stroke_map.color = color_map(&color);
+            }
+        }
+        "strokeWidth" => {
+            stroke.width = value.as_f64().unwrap_or(1.0);
+            stroke_map.width = 1;
+        }
+        "strokeCap" => {
+            stroke.cap = match value.as_str() {
+                Some("round") => sdk::AILineCap_kAIRoundCap,
+                Some("square") => sdk::AILineCap_kAIProjectingCap,
+                _ => sdk::AILineCap_kAIButtCap,
+            };
+            stroke_map.cap = 1;
+        }
+        "strokeJoin" => {
+            stroke.join = match value.as_str() {
+                Some("round") => sdk::AILineJoin_kAIRoundJoin,
+                Some("bevel") => sdk::AILineJoin_kAIBevelJoin,
+                _ => sdk::AILineJoin_kAIMiterJoin,
+            };
+            stroke_map.join = 1;
+        }
+        "miterLimit" => {
+            stroke.miterLimit = value.as_f64().unwrap_or(10.0);
+            stroke_map.miterLimit = 1;
+        }
+        "dashArray" => {
+            let dashes: Vec<f32> = value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_f64)
+                .map(|dash| dash as f32)
+                .take(6)
+                .collect();
+            let dash = &mut stroke.dash;
+            dash.length = dashes.len() as i16;
+            dash.array = [0.0; 6];
+            dash.array[..dashes.len()].copy_from_slice(&dashes);
+            stroke_map.dash.length = 1;
+            stroke_map.dash.array = [1; 6];
+        }
+        "dashOffset" => {
+            stroke.dash.offset = value.as_f64().unwrap_or(0.0) as f32;
+            stroke_map.dash.offset = 1;
+        }
+        _ => {}
+    }
+}
+
+/// The map that marks all of `color`'s fields as set.
+fn color_map(color: &sdk::AIColor) -> sdk::AIColorMap {
+    let mut map = sdk::AIColorMap {
+        kind: 1,
+        ..Default::default()
+    };
+    match color.kind {
+        sdk::AIColorTag_kThreeColor => {
+            map.c.rgb = sdk::AIThreeColorStyleMap {
+                red: 1,
+                green: 1,
+                blue: 1,
+            };
+        }
+        sdk::AIColorTag_kGrayColor => map.c.g = sdk::AIGrayColorStyleMap { gray: 1 },
+        sdk::AIColorTag_kGradient => {
+            map.c.b = sdk::AIGradientStyleMap {
+                gradient: 1,
+                gradientOrigin: 1,
+                gradientAngle: 1,
+                gradientLength: 1,
+                matrix: 1,
+                hiliteAngle: 1,
+                hiliteLength: 1,
+            };
+        }
+        _ => {}
+    }
+    map
 }
 
 /// What of `style` Paper.js writes, to compare.
@@ -1109,7 +1228,13 @@ fn children(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Vec<Handle>, E
 /// of the references to it.
 fn export(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Json, Error> {
     let json = method(call, item, "exportJSON", &[])?;
-    let json: Json = serde_json::from_str(&call.to_string(&json)?)
+    exported(call, &json)
+}
+
+/// Paper.js's JSON string `json` (`exportJSON()`'s) as JSON, with what's shared (gradients,
+/// symbols) in place of the references to it.
+pub fn exported(call: &mut dyn Call<Handle>, json: &Value<Handle>) -> Result<Json, Error> {
+    let json: Json = serde_json::from_str(&call.to_string(json)?)
         .map_err(|error| Error::Script(error.to_string()))?;
     // Paper.js puts what's shared in a dictionary first: `[["dictionary", {...}], item]`.
     match json.as_array().map(Vec::as_slice) {

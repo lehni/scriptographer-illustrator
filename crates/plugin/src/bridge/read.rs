@@ -297,19 +297,54 @@ fn style(
         &mut style,
         &mut has_advanced_fill
     )))?;
-    let fill = if style.fillPaint != 0 {
-        color(suites, &style.fill.color)
-    } else {
-        Json::Null
-    };
-    props.insert("fillColor".into(), fill);
-    if style.strokePaint == 0 {
-        props.insert("strokeColor".into(), Json::Null);
-        return Ok(());
+    props.extend(style_props(suites, &style));
+    Ok(())
+}
+
+/// The style new art takes, Illustrator's current one (the selection's, when there is one), as
+/// Paper.js's style properties: those the selection doesn't share left out.
+pub fn current_style(suites: &Suites) -> Result<Map<String, Json>, sdk::ASErr> {
+    let style_suite = suites.path_style;
+    let mut style = sdk::AIPathStyle::default();
+    let mut map = sdk::AIPathStyleMap::default();
+    let mut has_advanced_fill = 0;
+    check(call!(style_suite.GetCurrentPathStyle(
+        &mut style,
+        &mut map,
+        std::ptr::null_mut(),
+        &mut has_advanced_fill
+    )))?;
+    let mut props = style_props(suites, &style);
+    let stroke = &map.stroke;
+    let known = [
+        ("fillColor", map.fillPaint),
+        ("strokeColor", map.strokePaint),
+        ("strokeWidth", stroke.width),
+        ("strokeCap", stroke.cap),
+        ("strokeJoin", stroke.join),
+        ("miterLimit", stroke.miterLimit),
+        ("dashArray", stroke.dash.length),
+        ("dashOffset", stroke.dash.offset),
+    ];
+    for (key, is_known) in known {
+        if is_known == 0 {
+            props.remove(key);
+        }
     }
-    let stroke = &style.stroke;
-    props.insert("strokeColor".into(), color(suites, &stroke.color));
-    props.insert("strokeWidth".into(), json!(stroke.width));
+    Ok(props)
+}
+
+/// The paint of `style` as Paper.js's style properties, the stroke's also without a stroke colour,
+/// as Paper.js keeps them too.
+fn style_props(suites: &Suites, style: &sdk::AIPathStyle) -> Map<String, Json> {
+    let (fill, stroke) = (&style.fill, &style.stroke);
+    let paint = |painted: sdk::AIBoolean, color| {
+        if painted != 0 {
+            self::color(suites, color)
+        } else {
+            Json::Null
+        }
+    };
     let cap = match stroke.cap {
         sdk::AILineCap_kAIRoundCap => "round",
         sdk::AILineCap_kAIProjectingCap => "square",
@@ -320,13 +355,20 @@ fn style(
         sdk::AILineJoin_kAIBevelJoin => "bevel",
         _ => "miter",
     };
-    props.insert("strokeCap".into(), json!(cap));
-    props.insert("strokeJoin".into(), json!(join));
-    props.insert("miterLimit".into(), json!(stroke.miterLimit));
     let dashes = &stroke.dash.array[..stroke.dash.length.clamp(0, 6) as usize];
-    props.insert("dashArray".into(), json!(dashes));
-    props.insert("dashOffset".into(), json!(stroke.dash.offset));
-    Ok(())
+    [
+        ("fillColor", paint(style.fillPaint, &fill.color)),
+        ("strokeColor", paint(style.strokePaint, &stroke.color)),
+        ("strokeWidth", json!(stroke.width)),
+        ("strokeCap", json!(cap)),
+        ("strokeJoin", json!(join)),
+        ("miterLimit", json!(stroke.miterLimit)),
+        ("dashArray", json!(dashes)),
+        ("dashOffset", json!(stroke.dash.offset)),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect()
 }
 
 /// A colour as Paper.js writes it: RGB components, `["gray", lightness]`, or a gradient. CMYK

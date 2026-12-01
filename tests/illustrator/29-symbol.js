@@ -1,6 +1,6 @@
 // Symbol definitions become symbols of the document, and symbol items their instances.
 //@paper
-var definition = new SymbolDefinition(Path.circle({ center: [0, 0], radius: 10, fillColor: 'red' }));
+var definition = new SymbolDefinition(Path.circle({ center: [0, 0], radius: 10, fillColor: 'red', strokeColor: null }));
 definition.name = 'dot';
 var first = new SymbolItem(definition);
 first.position = [100, 100];

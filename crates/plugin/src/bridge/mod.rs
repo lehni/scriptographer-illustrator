@@ -39,6 +39,9 @@ pub struct Bridge {
     pub pending_effects: Vec<(sdk::AIArtHandle, Vec<serde_json::Value>)>,
     /// The size of the projects' views: the scope's first project's, as later ones may be gone.
     size: Option<Handle>,
+    /// Illustrator's current style as the scope's `project.currentStyle` has it when a run
+    /// starts: what the script changes of it goes back to Illustrator.
+    current_style: serde_json::Map<String, serde_json::Value>,
 }
 
 /// An open document's project, which stays as long as the document, so the items scripts keep stay
@@ -94,6 +97,7 @@ pub fn install(
         documents: Vec::new(),
         pending_effects: Vec::new(),
         size: None,
+        current_style: serde_json::Map::new(),
     });
     let natives = crate::effects::natives(runtime.engine())?;
     runtime.add_natives("effects", natives)?;
@@ -198,6 +202,16 @@ fn update(runtime: &mut Runtime<V8>, scope: &Scope<Handle>, reload: bool) -> Res
     runtime
         .engine()
         .with_call(|call| method(call, &project, "activate", &[]).map(|_| ()))?;
+    // New items take Illustrator's current style, and new text the Type tool's, black without a
+    // stroke:
+    let style = read::current_style(&suites).map_err(sdk_error("GetCurrentPathStyle"))?;
+    let styles = serde_json::json!({
+        "currentStyle": style,
+        "currentTextStyle": { "fillColor": ["gray", 0], "strokeColor": null },
+    });
+    runtime.set_current_style(scope, &styles)?;
+    let current_style = current_style(runtime, scope)?;
+    with(runtime, |bridge| bridge.current_style = current_style);
     if is_current {
         mark_current(runtime);
     }
@@ -334,6 +348,24 @@ pub fn write_back(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<()
         }
         write::write_back(call, &project)
     })?;
+    // What it changed of the current style goes to Illustrator's:
+    let style = current_style(runtime, scope)?;
+    let changes: serde_json::Map<_, _> = with(runtime, |bridge| {
+        let changes = style
+            .iter()
+            .filter(|(key, value)| bridge.current_style.get(*key) != Some(value))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        bridge.current_style = style;
+        changes
+    })
+    .unwrap_or_default();
+    if !changes.is_empty() {
+        with(runtime, |bridge| {
+            write::write_current_style(&bridge.suites, &changes)
+        })
+        .transpose()?;
+    }
     if changed {
         let host = runtime.host().borrow();
         if let Some(bridge) = host.bridge::<Bridge>() {
@@ -345,6 +377,30 @@ pub fn write_back(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<()
     // What the project wrote is what it holds: it stays current.
     mark_current(runtime);
     Ok(())
+}
+
+/// The style properties of the scope's `project.currentStyle` that Illustrator's paths have, as
+/// Paper.js JSON.
+fn current_style(
+    runtime: &mut Runtime<V8>,
+    scope: &Scope<Handle>,
+) -> Result<serde_json::Map<String, serde_json::Value>, Error> {
+    let paper = runtime.paper().clone();
+    runtime.engine().with_call(|call| {
+        let project = object(call, scope.handle(), "project")?;
+        let style = object(call, &project, "currentStyle")?;
+        let props = call.new_object()?;
+        for key in write::STYLE_KEYS {
+            let value = call.get(&style, key)?;
+            call.set(&props, key, &value)?;
+        }
+        let base = object(call, &paper, "Base")?;
+        let json = method(call, &base, "exportJSON", &[Value::Js(props)])?;
+        match write::exported(call, &json)? {
+            serde_json::Value::Object(props) => Ok(props),
+            _ => Ok(serde_json::Map::new()),
+        }
+    })
 }
 
 /// The current document's project caught up with it.
