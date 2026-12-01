@@ -8,11 +8,13 @@ Each open Illustrator document is a project whose `project.host` reads Illustrat
 
 ## Reading: the `Host` functions
 
-- `getChildren(key)`: the records of a container's children, bottom first, as `HostColumns`: `keys`, `types` (Layer, Group, Path, CompoundPath, HostItem for everything not mapped yet), `flags` (selected, visible, locked, clipMask, guide), `names`. `null` is the document: its layers. Art has no per-object matrix, so no `matrices` (identity) until text, symbols and placed art come in.
-- `getContent(key)`: the item's Paper.js JSON: segments (y negated), closed, fill and stroke (colour, width, cap, join, miter, dash), opacity, blend mode.
+- `getChildren(key)`: the records of a container's children, bottom first, as `HostColumns`: `keys`, `types` (Layer, Group, Path, CompoundPath, PointText, AreaText, PathText, SymbolItem, Raster, HostItem for everything not mapped yet), `flags` (selected, visible, locked, clipMask, guide), `names`. `null` is the document: its layers.
+- `getContent(key)`: the item's Paper.js JSON: segments (y negated), closed, fill and stroke (flat colours and gradients, width, cap, join, miter, dash), opacity, blend mode; text with its runs, paragraphs, text path and layout (a linked frame gives the keys it's `linked` with instead of its story); a symbol instance its matrix and `["@symbol/<name>"]`; raster art its matrix and size.
+- `getStory(key)`: a linked frame's story, its runs and paragraphs, once for all its frames.
+- `getImage(key)`: raster art's pixels, in a canvas of its size, as straight RGBA.
 - `getBounds(key)`: bounds, stroke bounds, rough bounds (`AIArtSuite::GetArtTransformBounds` with the matching flags).
 - `getAncestorKeys(key)`: parent chain, for `getItemByKey`.
-- `getDefinition` / `getDefinitionKeys`: none yet (no symbols or patterns): empty.
+- `getDefinition(key)` / `getDefinitionKeys(class)`: the document's symbols, keyed `symbol/<name>`, as `SymbolDefinition`s of their art; no patterns yet.
 
 ## Writing: `takeChanges()` after each run
 
@@ -29,9 +31,9 @@ Decided 2026-11-30: UIDs (`AIUIDSuite`), as art handles change across undo and m
 
 Between runs the user edits the document: on Illustrator's change notifiers (art changed, selection, undo/redo, document switch), the project is invalidated (`project.invalidate()` with the changed containers, or a full reload of the layers when it can't tell), so scripts never see stale items.
 
-## Scope of the first increment
+## Scope
 
-Layers, groups, paths, compound paths, their selection and basic paint (flat colours). Then text (ATE), symbols, gradients and patterns, placed and raster art. Tools, live effects and palettes build on it.
+Layers, groups, paths and compound paths, their selection and paint (flat colours and gradients); text (point, area and on a path, linked into stories, with character and paragraph styles, columns and text wrap); symbols; raster art. Not yet: patterns, placed (linked) images, which read as `HostItem`s, and Paper.js's balanced line wrap, which Illustrator has no counterpart for. Paragraph styles go through version 101 of the ATE ParaFeatures suite: the 2026 SDK header's later version doesn't match the table Illustrator registers.
 
 ## Layout
 

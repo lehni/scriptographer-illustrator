@@ -21,3 +21,9 @@ Scripts reach the plug-in through ExtendScript's script messages: `app.sendScrip
 ```sh
 osascript -e 'tell application id "com.adobe.illustrator" to do javascript "app.sendScriptMessage(\"Scriptographer\", \"run\", \"print(project.layers.length)\")"'
 ```
+
+## Testing
+
+`cargo xtask test-illustrator [prefix]` runs the tests in `tests/illustrator` against Illustrator with the plug-in loaded, each in a new RGB document it closes after. It starts Illustrator hidden, with the control channel (`SCRIPTOGRAPHER_CONTROL`, see `crates/plugin/src/control.rs`), and refuses while an Illustrator without it runs. A test's blocks run in order: `//@paper` PaperScript in the console, `//@jsx` ExtendScript, `//@tool` the Scriptographer tool's events, one a line, `//@overlay` whether the overlay shows anything, and `//@expect` what the block before it printed.
+
+The Scriptographer panel's Examples are VectorCraft's (`assets/scriptographer/examples` in the checkout the runtime comes from), which `cargo xtask bundle` copies into the bundle.
