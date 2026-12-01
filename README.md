@@ -14,6 +14,10 @@ builds the plug-in as `target/plug-ins/Scriptographer.aip`. Set Illustrator's ad
 
 Illustrator loads only a Mach-O bundle (`-bundle`) that carries a `PkgInfo` and an `.rsrc` resource file of its name, even an empty one, next to its PiPL in `Resources/pipl/plugin.pipl`.
 
+## Overlay
+
+What scripts draw over the document goes to Illustrator's annotator, as vectors where it can and as images where it can't. Clipping in that drawing is ignored, so clipped content shows whole. The annotator clips only its own drawing, whose points are whole view points, and not the art Illustrator draws for it.
+
 ## Automation
 
 Scripts reach the plug-in through ExtendScript's script messages: `app.sendScriptMessage("Scriptographer", "run", source)` runs `source` in the console, on the active document, and returns what it printed, its errors as `Error: …` lines. From the shell:
