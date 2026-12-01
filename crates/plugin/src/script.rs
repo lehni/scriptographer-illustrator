@@ -43,6 +43,8 @@ impl Script {
         let mut runtime = Runtime::<V8>::new()?;
         let scope = runtime.create_scope(1000.0, 1000.0)?;
         bridge::install(&mut runtime, suites, plugin, effects.clone(), id)?;
+        // Its dialogs wait for the user's answer, as Scriptographer's did:
+        runtime.set_ask(Box::new(move |question| crate::ask::ask(suites, question)));
         if let Some(path) = &path {
             let storage = std::env::var_os("HOME").map(|home| {
                 PathBuf::from(home).join("Library/Application Support/Scriptographer/Storage")

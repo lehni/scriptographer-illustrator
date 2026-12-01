@@ -182,6 +182,22 @@ fn palette_ui(
     })
 }
 
+/// `components` laid out as a palette's, for a dialog that asks for their values, which change
+/// in `values` as the user edits them.
+pub fn form(ui: &mut egui::Ui, components: &[Value], values: &mut serde_json::Map<String, Value>) {
+    let layout = Layout::new(ui, components);
+    for c in components {
+        let Some(name) = c["name"].as_str() else {
+            continue;
+        };
+        if let Some(Edit::Value(value, _)) =
+            component(ui, &layout, c, values.get(name).unwrap_or(&Value::Null))
+        {
+            values.insert(name.to_owned(), value);
+        }
+    }
+}
+
 /// The palette's menu, behind a button in its top right corner, when it has menu entries: picking
 /// one clicks it.
 fn menu(ui: &mut egui::Ui, components: &[Value], events: &mut Vec<PaletteEvent>) {

@@ -2,6 +2,7 @@
 
 #![no_main]
 
+mod ask;
 mod bridge;
 mod console;
 mod control;

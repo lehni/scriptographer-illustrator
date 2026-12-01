@@ -10,7 +10,7 @@ use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBackingStoreType, NSPanel, NSWindowDelegate, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSPanel, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -68,6 +68,15 @@ impl PaletteWindow {
 
     pub fn hide(&self) {
         self.window.orderOut(None);
+    }
+
+    /// Shows the window as a modal one, until `stop_modal()`.
+    pub fn run_modal(&self) {
+        if let Some(mtm) = MainThreadMarker::new() {
+            self.window.center();
+            NSApplication::sharedApplication(mtm).runModalForWindow(&self.window);
+            self.window.orderOut(None);
+        }
     }
 
     /// Makes its content `width` × `height` points, and dark or light as Illustrator is.
