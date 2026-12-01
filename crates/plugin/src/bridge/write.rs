@@ -30,6 +30,11 @@ pub fn write_back(call: &mut dyn Call<Handle>, project: &Handle) -> Result<bool,
     for index in 0..call.to_number(&length)? as usize {
         let entry = handle(call.get(&changes, &index.to_string())?, "change")?;
         let Value::Js(item) = call.get(&entry, "item")? else {
+            // A new definition, which the items after it may use:
+            if let Value::Js(definition) = call.get(&entry, "definition")? {
+                write_definition(call, &definition)?;
+                changed = true;
+            }
             continue;
         };
         let flags = call.get(&entry, "flags")?;
@@ -100,6 +105,7 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
         "PointText",
         "AreaText",
         "PathText",
+        "SymbolItem",
     ]
     .contains(&class.as_str())
     {
@@ -114,6 +120,12 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
     }
     let art = if class == "AreaText" || class == "PathText" {
         new_path_text(call, item, class == "AreaText", order, prep)?
+    } else if class == "SymbolItem" {
+        let (key, matrix) = instance(call, item)?;
+        with_bridge(call, |bridge| {
+            super::symbol::new_instance(&bridge.suites, &key, matrix, order, prep)
+                .map_err(|error| sdk_error(error, "placing a symbol"))
+        })??
     } else {
         with_bridge(call, |bridge| new_art(&bridge.suites, &class, order, prep))??
     };
@@ -250,6 +262,48 @@ fn text_path(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Json, Error> 
     export(call, &copy)
 }
 
+/// The key of the symbol item `item`'s definition, which it makes when it has none yet, and its
+/// matrix.
+fn instance(call: &mut dyn Call<Handle>, item: &Handle) -> Result<(String, [f64; 6]), Error> {
+    let definition = handle(call.get(item, "definition")?, "definition")?;
+    let key = match call.get(&definition, "key")? {
+        Value::String(key) => key,
+        _ => write_definition(call, &definition)?,
+    };
+    let values = handle(call.get(item, "matrix")?, "matrix")?;
+    let values = handle(call.get(&values, "values")?, "values")?;
+    let mut m = [0.0; 6];
+    for (index, value) in m.iter_mut().enumerate() {
+        let number = call.get(&values, &index.to_string())?;
+        *value = call.to_number(&number)?;
+    }
+    Ok((key, m))
+}
+
+/// Makes the symbol definition `definition` a symbol of the document, unless it is one; its key.
+fn write_definition(call: &mut dyn Call<Handle>, definition: &Handle) -> Result<String, Error> {
+    if let Value::String(key) = call.get(definition, "key")? {
+        return Ok(key);
+    }
+    let class = call.get(definition, "className")?;
+    if call.to_string(&class)? != "SymbolDefinition" {
+        return Err(Error::Type(
+            "only symbol definitions are written yet".into(),
+        ));
+    }
+    let definition_item = handle(call.get(definition, "item")?, "item")?;
+    let json = export(call, &definition_item)?;
+    let name = match call.get(definition, "name")? {
+        Value::String(name) if !name.is_empty() => Some(name),
+        _ => None,
+    };
+    let key = with_bridge(call, |bridge| {
+        super::symbol::new_definition(&bridge.suites, &json, name.as_deref())
+    })??;
+    call.set(definition, "key", &Value::String(key.clone()))?;
+    Ok(key)
+}
+
 /// Updates the art of `item` for what `flags` say changed.
 fn update(
     call: &mut dyn Call<Handle>,
@@ -276,6 +330,13 @@ fn update(
             write_path(call, item, art, geometry, style && !in_compound)?;
         }
         "CompoundPath" if style => write_compound_style(call, item, art)?,
+        "SymbolItem" if geometry => {
+            let (key, matrix) = instance(call, item)?;
+            with_bridge(call, |bridge| {
+                super::symbol::write_instance(&bridge.suites, art, &key, matrix)
+                    .map_err(|error| sdk_error(error, "moving a symbol"))
+            })??;
+        }
         "PointText" | "AreaText" | "PathText" => write_text(
             call,
             item,
@@ -1001,7 +1062,7 @@ fn sdk_result(error: sdk::ASErr, doing: &str) -> Result<(), Error> {
     check(error).map_err(|error| sdk_error(error, doing))
 }
 
-fn sdk_error(error: sdk::ASErr, doing: &str) -> Error {
+pub(super) fn sdk_error(error: sdk::ASErr, doing: &str) -> Error {
     Error::Script(format!(
         "{doing} failed: {}",
         crate::suites::error_name(error)

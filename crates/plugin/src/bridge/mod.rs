@@ -4,6 +4,7 @@
 
 mod keys;
 pub mod read;
+pub mod symbol;
 pub mod text;
 pub mod write;
 
@@ -571,22 +572,35 @@ fn get_ancestor_keys(
     Ok(Value::Js(call.new_array(&keys)?))
 }
 
-/// `host.getDefinition(key)`: no symbol or pattern definitions yet.
+/// `host.getDefinition(key)`: the symbol `key` names, as Paper.js JSON.
 fn get_definition(
-    _call: &mut dyn Call<Handle>,
+    call: &mut dyn Call<Handle>,
     _this: &Value<Handle>,
-    _args: &[Value<Handle>],
+    args: &[Value<Handle>],
 ) -> Result<Value<Handle>, Error> {
-    Ok(Value::Null)
+    let Some(Value::String(key)) = args.first() else {
+        return Err(Error::Script("getDefinition: no key".into()));
+    };
+    let json = with_bridge(call, |bridge| symbol::definition(&bridge.suites, key))?
+        .map_err(sdk_error("getDefinition"))?;
+    Ok(json.map_or(Value::Null, |json| Value::String(json.to_string())))
 }
 
-/// `host.getDefinitionKeys(class)`: no symbol or pattern definitions yet.
+/// `host.getDefinitionKeys(class)`: the keys of the document's symbols; no patterns yet.
 fn get_definition_keys(
     call: &mut dyn Call<Handle>,
     _this: &Value<Handle>,
-    _args: &[Value<Handle>],
+    args: &[Value<Handle>],
 ) -> Result<Value<Handle>, Error> {
-    Ok(Value::Js(call.new_array(&[])?))
+    let keys = match args.first() {
+        Some(Value::String(class)) if class == "SymbolDefinition" => {
+            with_bridge(call, |bridge| symbol::definition_keys(&bridge.suites))?
+                .map_err(sdk_error("getDefinitionKeys"))?
+        }
+        _ => Vec::new(),
+    };
+    let keys: Vec<_> = keys.into_iter().map(Value::String).collect();
+    Ok(Value::Js(call.new_array(&keys)?))
 }
 
 /// Runs `f` with `runtime`'s bridge, if it has one.

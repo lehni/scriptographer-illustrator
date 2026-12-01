@@ -10,7 +10,7 @@ use crate::suites::{Suites, call, check};
 use crate::unicode::UnicodeString;
 
 /// The Paper.js classes of the records' `types`.
-pub const TYPE_NAMES: [&str; 8] = [
+pub const TYPE_NAMES: [&str; 9] = [
     "Layer",
     "Group",
     "Path",
@@ -19,6 +19,7 @@ pub const TYPE_NAMES: [&str; 8] = [
     "PointText",
     "AreaText",
     "PathText",
+    "SymbolItem",
 ];
 const LAYER: u8 = 0;
 const GROUP: u8 = 1;
@@ -27,6 +28,7 @@ const COMPOUND_PATH: u8 = 3;
 pub const POINT_TEXT: u8 = 5;
 pub const AREA_TEXT: u8 = 6;
 pub const PATH_TEXT: u8 = 7;
+const SYMBOL_ITEM: u8 = 8;
 
 /// Record flags for `project.invalidate()`: the item's own content changed, and a container's
 /// child list.
@@ -128,6 +130,7 @@ pub fn kind(suites: &Suites, art: sdk::AIArtHandle) -> Result<u8, sdk::ASErr> {
         sdk::AIArtType_kPathArt => PATH,
         sdk::AIArtType_kCompoundPathArt => COMPOUND_PATH,
         sdk::AIArtType_kTextFrameArt => super::text::kind(suites, art).unwrap_or(HOST_ITEM),
+        sdk::AIArtType_kSymbolArt => SYMBOL_ITEM,
         _ => HOST_ITEM,
     })
 }
@@ -209,6 +212,7 @@ pub fn content(suites: &Suites, art: sdk::AIArtHandle) -> Result<Json, sdk::ASEr
             TYPE_NAMES[usize::from(kind)],
             super::text::properties(suites, art, kind)?
         ]),
+        SYMBOL_ITEM => json!(["SymbolItem", super::symbol::properties(suites, art)?]),
         _ => json!(["HostItem", {}]),
     })
 }

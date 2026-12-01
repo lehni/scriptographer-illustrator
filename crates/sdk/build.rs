@@ -46,7 +46,7 @@ fn generate(api: &Path, out: &Path) -> Result<(), String> {
         .allowlist_type("(SP|AI)\\w*(Suite|Message|MessageData|Ref|Handle)")
         .allowlist_var("k(SP|AI|CallerAI|SelectorAI)\\w*")
         .allowlist_var("k\\w*MenuGroup")
-        .allowlist_type("AIArtType")
+        .allowlist_type("AIArtType|AISymbolRegistrationPoint")
         .allowlist_type("AIArtUserAttr|AIArtBoundsOptions|AIEventModifersValue|AIStyleFilterPreferredInputArtType|AIStyleFilterFlags|AIUIThemeSelector|AIUIComponentColor|AIToolOptions|AITimerOptions|AITransformArtOptions|AIRealMatrix|AIDrawArtData|AIDrawArtOutputTypeValue|AIDrawArtFlagsValue|AIColorConvertOptions|AIGradientStop|AIGradientStyle")
         .allowlist_var("kNoTool|kToolWants\\w*|k(Linear|Radial)Gradient")
         // The text engine's suites, which have no prefix:
