@@ -175,9 +175,17 @@ pub fn story(suites: &Suites, art: sdk::AIArtHandle) -> Result<Json, sdk::ASErr>
     with(suites, |text| {
         let range_suite = text.range.suite;
         let range = text.story_range(art)?;
-        let runs = text.runs(range);
+        let read = text.runs(range).and_then(|runs| {
+            let paragraphs = text.paragraphs(range, &runs)?;
+            Ok((runs, paragraphs))
+        });
         release!(range_suite.Release(range));
-        Ok(json!({ "runs": runs? }))
+        let (runs, paragraphs) = read?;
+        let mut story = json!({ "runs": runs });
+        if let Some(paragraphs) = paragraphs {
+            story["paragraphs"] = Json::Array(paragraphs);
+        }
+        Ok(story)
     })
     .unwrap_or(Err(crate::suites::MISSING))
 }
@@ -269,10 +277,114 @@ impl TextSuites {
         }
         let mut range = std::ptr::null_mut();
         check(call!(frame_suite.GetATETextRange(art, &mut range)))?;
-        let runs = self.runs(range);
+        let runs = self.runs(range).and_then(|runs| {
+            let paragraphs = self.paragraphs(range, &runs)?;
+            Ok((runs, paragraphs))
+        });
         release!(range_suite.Release(range));
-        props.insert("runs".into(), Json::Array(runs?));
+        let (runs, paragraphs) = runs?;
+        props.insert("runs".into(), Json::Array(runs));
+        if let Some(paragraphs) = paragraphs {
+            props.insert("paragraphs".into(), Json::Array(paragraphs));
+        }
         Ok(props)
+    }
+
+    /// The paragraph styles of `range`, whose `runs` give its content: one for each paragraph,
+    /// with the properties that aren't Paper.js's defaults; none when no paragraph has any.
+    fn paragraphs(
+        &self,
+        range: sdk::ATE_TextRangeRef,
+        runs: &[Json],
+    ) -> Result<Option<Vec<Json>>, sdk::ASErr> {
+        let (range_suite, paras) = (self.range.suite, self.paras.suite);
+        let content: String = runs
+            .iter()
+            .filter_map(|run| run["content"].as_str())
+            .collect();
+        let mut start = 0;
+        let mut paragraphs = Vec::new();
+        for paragraph in content.split('\n') {
+            let end = start + paragraph.encode_utf16().count() as i32;
+            let mut part = std::ptr::null_mut();
+            check(ate!(range_suite.Clone(range, &mut part)))?;
+            let mut features = std::ptr::null_mut();
+            // An empty paragraph's style is its line break's:
+            let read = check(ate!(range_suite.SetRange(part, start, end.max(start + 1))))
+                .and_then(|()| check(ate!(range_suite.GetUniqueParaFeatures(part, &mut features))))
+                .map(|()| self.paragraph_properties(features));
+            if !features.is_null() {
+                release!(paras.Release(features));
+            }
+            release!(range_suite.Release(part));
+            paragraphs.push(Json::Object(read?));
+            start = end + 1;
+        }
+        Ok(paragraphs
+            .iter()
+            .any(|paragraph| paragraph.as_object().is_some_and(|props| !props.is_empty()))
+            .then_some(paragraphs))
+    }
+
+    /// The paragraph properties of `features` that aren't Paper.js's defaults.
+    fn paragraph_properties(&self, features: sdk::ATE_ParaFeaturesRef) -> Map<String, Json> {
+        let paras = self.paras.suite;
+        let mut props = Map::new();
+        let (mut set, mut justification) = (0, 0);
+        if ate!(paras.GetJustification(features, &mut set, &mut justification)) == 0 && set != 0 {
+            let (main, last) = match justification {
+                sdk::ATE_ParagraphJustification_kRightJustify => (Some("right"), None),
+                sdk::ATE_ParagraphJustification_kCenterJustify => (Some("center"), None),
+                sdk::ATE_ParagraphJustification_kFullJustifyLastLineLeft => (Some("justify"), None),
+                sdk::ATE_ParagraphJustification_kFullJustifyLastLineRight => {
+                    (Some("justify"), Some("right"))
+                }
+                sdk::ATE_ParagraphJustification_kFullJustifyLastLineCenter => {
+                    (Some("justify"), Some("center"))
+                }
+                sdk::ATE_ParagraphJustification_kFullJustifyLastLineFull => {
+                    (Some("justify"), Some("justify"))
+                }
+                _ => (None, None),
+            };
+            if let Some(main) = main {
+                props.insert("justification".into(), json!(main));
+            }
+            if let Some(last) = last {
+                props.insert("justificationLast".into(), json!(last));
+            }
+        }
+        let mut number = |key: &str,
+                          get: Option<
+            unsafe extern "C" fn(
+                sdk::ATE_ParaFeaturesRef,
+                *mut sdk::ATE_ATEBool8,
+                *mut f32,
+            ) -> sdk::ATE_ATEErr,
+        >| {
+            let (mut set, mut value) = (0, 0.0);
+            if let Some(get) = get
+                // SAFETY: the suite comes from Illustrator, with buffers for what it returns.
+                && unsafe { get(features, &mut set, &mut value) } == 0
+                && set != 0
+                && value != 0.0
+            {
+                props.insert(key.into(), json!(value));
+            }
+        };
+        number("indentStart", paras.GetStartIndent);
+        number("indentEnd", paras.GetEndIndent);
+        number("indentFirstLine", paras.GetFirstLineIndent);
+        number("spaceBefore", paras.GetSpaceBefore);
+        number("spaceAfter", paras.GetSpaceAfter);
+        let (mut set, mut hyphenate) = (0, 0);
+        if ate!(paras.GetAutoHyphenate(features, &mut set, &mut hyphenate)) == 0
+            && set != 0
+            && hyphenate != 0
+        {
+            props.insert("hyphenation".into(), json!("auto"));
+        }
+        props
     }
 
     /// Where the text on a path `art` runs along its path of `geometry` (Paper.js's segments),
