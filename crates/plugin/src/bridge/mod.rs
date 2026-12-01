@@ -3,6 +3,7 @@
 //! once a script ran. Adapted from VectorCraft's bridge (MIT/Apache-2.0).
 
 mod keys;
+pub mod raster;
 pub mod read;
 pub mod symbol;
 pub mod text;
@@ -58,10 +59,11 @@ pub fn install(
     effects: Rc<RefCell<crate::effects::Registry>>,
     script: u64,
 ) -> Result<(), Error> {
-    let functions: [(&str, scriptographer_runtime::HostFunction<Handle>); 7] = [
+    let functions: [(&str, scriptographer_runtime::HostFunction<Handle>); 8] = [
         ("getChildren", get_children),
         ("getContent", get_content),
         ("getStory", get_story),
+        ("getImage", get_image),
         ("getBounds", get_bounds),
         ("getAncestorKeys", get_ancestor_keys),
         ("getDefinition", get_definition),
@@ -511,6 +513,48 @@ fn get_content(
     })?
     .map_err(sdk_error("getContent"))?;
     Ok(Value::String(json.to_string()))
+}
+
+/// `host.getImage(key)`: the pixels of the raster art `key`, in a new canvas of its size, which
+/// Paper.js's `Raster` asks for once a script reads or draws on them.
+fn get_image(
+    call: &mut dyn Call<Handle>,
+    this: &Value<Handle>,
+    args: &[Value<Handle>],
+) -> Result<Value<Handle>, Error> {
+    let art = art_arg(call, this, args, "getImage")?
+        .ok_or_else(|| Error::Script("getImage: no key".into()))?;
+    let (width, height, rgba) = with_bridge(call, |bridge| raster::pixels(&bridge.suites, art))?
+        .map_err(sdk_error("getImage"))?;
+    let size = [
+        Value::Number(f64::from(width)),
+        Value::Number(f64::from(height)),
+    ];
+    let canvas_class = scriptographer_runtime::global_class(call, "OffscreenCanvas")?;
+    let canvas = handle(call.construct(&canvas_class, &size)?, "OffscreenCanvas")?;
+    let context = handle(
+        method(call, &canvas, "getContext", &[Value::String("2d".into())])?,
+        "getContext()",
+    )?;
+    let bytes = call.new_uint8_array(&rgba)?;
+    let buffer = call.get(&bytes, "buffer")?;
+    let clamped_class = scriptographer_runtime::global_class(call, "Uint8ClampedArray")?;
+    let clamped = handle(
+        call.construct(&clamped_class, &[buffer])?,
+        "Uint8ClampedArray",
+    )?;
+    let data_class = scriptographer_runtime::global_class(call, "ImageData")?;
+    let data = call.construct(
+        &data_class,
+        &[Value::Js(clamped), size[0].clone(), size[1].clone()],
+    )?;
+    method(
+        call,
+        &context,
+        "putImageData",
+        &[data, Value::Number(0.0), Value::Number(0.0)],
+    )?;
+    Ok(Value::Js(canvas))
 }
 
 /// `host.getStory(key)`: the story of the linked text frame `key`, once for all its frames.

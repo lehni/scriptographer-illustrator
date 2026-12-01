@@ -33,6 +33,7 @@
 #include "AIArtStyleParser.h"
 #include "AIGradient.h"
 #include "AISymbol.h"
+#include "AIRaster.h"
 #include "AIAnnotator.h"
 #include "AIAnnotatorDrawer.h"
 #include "AIDrawArt.h"

@@ -19,6 +19,7 @@ mod change {
     pub const STYLE: u32 = 0x80;
     pub const ATTRIBUTE: u32 = 0x100;
     pub const CONTENT: u32 = 0x200;
+    pub const PIXELS: u32 = 0x400;
 }
 
 /// Writes the changes `project` logged since the last call to the document. Whether there were
@@ -106,6 +107,7 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
         "AreaText",
         "PathText",
         "SymbolItem",
+        "Raster",
     ]
     .contains(&class.as_str())
     {
@@ -142,6 +144,7 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
         "PointText" => write_text(call, item, art, true, true)?,
         // Their text path is written with them:
         "AreaText" | "PathText" => write_text(call, item, art, true, false)?,
+        "Raster" => write_raster(call, item, art, true)?,
         "Group" | "Layer" | "CompoundPath" => {
             for child in children(call, item)? {
                 create(call, &child)?;
@@ -220,6 +223,7 @@ fn new_art(
         let kind = match class {
             "Group" => sdk::AIArtType_kGroupArt,
             "CompoundPath" => sdk::AIArtType_kCompoundPathArt,
+            "Raster" => sdk::AIArtType_kRasterArt,
             _ => sdk::AIArtType_kPathArt,
         };
         sdk_result(
@@ -280,6 +284,42 @@ fn instance(call: &mut dyn Call<Handle>, item: &Handle) -> Result<(String, [f64;
     Ok((key, m))
 }
 
+/// Writes the raster `item` to `art`: its matrix, and with `pixels`, its pixels. A raster
+/// whose image is still loading, or that has none, keeps what it has.
+fn write_raster(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    art: sdk::AIArtHandle,
+    pixels: bool,
+) -> Result<(), Error> {
+    let size = (call.get(item, "width")?, call.get(item, "height")?);
+    let (width, height) = (
+        call.to_number(&size.0)? as u32,
+        call.to_number(&size.1)? as u32,
+    );
+    if width == 0 || height == 0 || !truthy(&call.get(item, "loaded")?) {
+        return Ok(());
+    }
+    let rgba = if pixels {
+        let data = handle(method(call, item, "getImageData", &[])?, "getImageData()")?;
+        let bytes = handle(call.get(&data, "data")?, "data")?;
+        Some(call.bytes(&bytes)?)
+    } else {
+        None
+    };
+    let values = handle(call.get(item, "matrix")?, "matrix")?;
+    let values = handle(call.get(&values, "values")?, "values")?;
+    let mut m = [0.0; 6];
+    for (index, value) in m.iter_mut().enumerate() {
+        let number = call.get(&values, &index.to_string())?;
+        *value = call.to_number(&number)?;
+    }
+    with_bridge(call, |bridge| {
+        super::raster::write(&bridge.suites, art, width, height, rgba.as_deref(), m)
+            .map_err(|error| sdk_error(error, "writing pixels"))
+    })?
+}
+
 /// Makes the symbol definition `definition` a symbol of the document, unless it is one; its key.
 fn write_definition(call: &mut dyn Call<Handle>, definition: &Handle) -> Result<String, Error> {
     if let Value::String(key) = call.get(definition, "key")? {
@@ -330,6 +370,9 @@ fn update(
             write_path(call, item, art, geometry, style && !in_compound)?;
         }
         "CompoundPath" if style => write_compound_style(call, item, art)?,
+        "Raster" if geometry || flags & change::PIXELS != 0 => {
+            write_raster(call, item, art, flags & change::PIXELS != 0)?;
+        }
         "SymbolItem" if geometry => {
             let (key, matrix) = instance(call, item)?;
             with_bridge(call, |bridge| {

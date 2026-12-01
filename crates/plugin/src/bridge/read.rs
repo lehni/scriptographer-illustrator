@@ -10,7 +10,7 @@ use crate::suites::{Suites, call, check};
 use crate::unicode::UnicodeString;
 
 /// The Paper.js classes of the records' `types`.
-pub const TYPE_NAMES: [&str; 9] = [
+pub const TYPE_NAMES: [&str; 10] = [
     "Layer",
     "Group",
     "Path",
@@ -20,6 +20,7 @@ pub const TYPE_NAMES: [&str; 9] = [
     "AreaText",
     "PathText",
     "SymbolItem",
+    "Raster",
 ];
 const LAYER: u8 = 0;
 const GROUP: u8 = 1;
@@ -29,6 +30,7 @@ pub const POINT_TEXT: u8 = 5;
 pub const AREA_TEXT: u8 = 6;
 pub const PATH_TEXT: u8 = 7;
 const SYMBOL_ITEM: u8 = 8;
+const RASTER: u8 = 9;
 
 /// Record flags for `project.invalidate()`: the item's own content changed, and a container's
 /// child list.
@@ -131,6 +133,7 @@ pub fn kind(suites: &Suites, art: sdk::AIArtHandle) -> Result<u8, sdk::ASErr> {
         sdk::AIArtType_kCompoundPathArt => COMPOUND_PATH,
         sdk::AIArtType_kTextFrameArt => super::text::kind(suites, art).unwrap_or(HOST_ITEM),
         sdk::AIArtType_kSymbolArt => SYMBOL_ITEM,
+        sdk::AIArtType_kRasterArt => RASTER,
         _ => HOST_ITEM,
     })
 }
@@ -213,6 +216,7 @@ pub fn content(suites: &Suites, art: sdk::AIArtHandle) -> Result<Json, sdk::ASEr
             super::text::properties(suites, art, kind)?
         ]),
         SYMBOL_ITEM => json!(["SymbolItem", super::symbol::properties(suites, art)?]),
+        RASTER => json!(["Raster", super::raster::properties(suites, art)?]),
         _ => json!(["HostItem", {}]),
     })
 }
