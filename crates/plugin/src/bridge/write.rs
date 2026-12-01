@@ -583,6 +583,9 @@ fn write_text(
             })??;
         }
     }
+    if class == "PathText" && (content || geometry) {
+        write_path_range(call, item, art)?;
+    }
     if geometry && class == "PointText" {
         let values = call.get(item, "matrix")?;
         let values = handle(call.get(&handle(values, "matrix")?, "values")?, "values")?;
@@ -604,6 +607,43 @@ fn write_text(
         })??;
     }
     Ok(())
+}
+
+/// Writes where the text on a path `item` runs along its path, from its `startOffset` to its
+/// `endOffset`, lengths along it, as Illustrator's T: a segment's index and where on the curve
+/// after it; and the spacing of its letters.
+fn write_path_range(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    art: sdk::AIArtHandle,
+) -> Result<(), Error> {
+    let path = handle(call.get(item, "textPath")?, "textPath")?;
+    let curves = handle(call.get(&path, "curves")?, "curves")?;
+    let count = call.get(&curves, "length")?;
+    let count = call.to_number(&count)?;
+    let at = |call: &mut dyn Call<Handle>, offset: &Value<Handle>| -> Result<Option<f64>, Error> {
+        if matches!(offset, Value::Null | Value::Undefined) {
+            return Ok(None);
+        }
+        let Value::Js(location) =
+            method(call, &path, "getLocationAt", std::slice::from_ref(offset))?
+        else {
+            return Ok(None);
+        };
+        let index = call.get(&location, "index")?;
+        let time = call.get(&location, "time")?;
+        Ok(Some(call.to_number(&index)? + call.to_number(&time)?))
+    };
+    let start = call.get(item, "startOffset")?;
+    let start = at(call, &start)?.unwrap_or(0.0);
+    let end = call.get(item, "endOffset")?;
+    let end = at(call, &end)?.unwrap_or(count);
+    let spacing = call.get(item, "spacing")?;
+    let spacing = call.to_number(&spacing)?;
+    with_bridge(call, |bridge| {
+        super::text::write_path_range(&bridge.suites, art, start, end, spacing)
+            .map_err(|error| sdk_error(error, "writing where text runs"))
+    })?
 }
 
 /// Writes the story of the text item `item` to its frame `art`: its content, the character styles

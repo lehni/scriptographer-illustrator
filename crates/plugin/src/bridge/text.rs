@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use illustrator_sdk as sdk;
+use scriptographer_runtime::overlay::kurbo::{CubicBez, ParamCurve, ParamCurveArclen, Point, Vec2};
 use serde_json::{Map, Value as Json, json};
 
 use crate::suites::{OptionalSuite, Suites, call, check};
@@ -260,10 +261,11 @@ impl TextSuites {
         if kind != super::read::POINT_TEXT {
             let mut path = std::ptr::null_mut();
             check(call!(frame_suite.GetPathObject(art, &mut path)))?;
-            props.insert(
-                "textPath".into(),
-                json!(["Path", super::read::path_geometry(suites, path)?]),
-            );
+            let geometry = super::read::path_geometry(suites, path)?;
+            if kind == super::read::PATH_TEXT {
+                self.read_path_range(art, &geometry, &mut props)?;
+            }
+            props.insert("textPath".into(), json!(["Path", geometry]));
         }
         let mut range = std::ptr::null_mut();
         check(call!(frame_suite.GetATETextRange(art, &mut range)))?;
@@ -271,6 +273,51 @@ impl TextSuites {
         release!(range_suite.Release(range));
         props.insert("runs".into(), Json::Array(runs?));
         Ok(props)
+    }
+
+    /// Where the text on a path `art` runs along its path of `geometry` (Paper.js's segments),
+    /// as Paper.js's `startOffset` and `endOffset`, lengths along it, and the spacing of its
+    /// letters; those that aren't Paper.js's defaults.
+    fn read_path_range(
+        &self,
+        art: sdk::AIArtHandle,
+        geometry: &Map<String, Json>,
+        props: &mut Map<String, Json>,
+    ) -> Result<(), sdk::ASErr> {
+        let (frame_suite, ate_frame) = (self.frame.suite, self.ate_frame.suite);
+        let (mut start, mut end) = (0.0, 0.0);
+        check(call!(
+            frame_suite.GetOnPathTextTRange(art, &mut start, &mut end)
+        ))?;
+        let curves = curves(geometry);
+        // Illustrator's T: a curve's index and where on it, as a length from the path's start:
+        let length_at = |t: f64| {
+            let index = (t.floor().max(0.0) as usize).min(curves.len().saturating_sub(1));
+            let before: f64 = curves[..index].iter().map(|curve| curve.arclen(1e-3)).sum();
+            curves.get(index).map_or(before, |curve| {
+                before
+                    + curve
+                        .subsegment(0.0..(t - index as f64).clamp(0.0, 1.0))
+                        .arclen(1e-3)
+            })
+        };
+        // Illustrator's default end is a hundredth of a curve short of the path's:
+        if start > 1e-3 {
+            props.insert("startOffset".into(), json!(length_at(start)));
+        }
+        if end < curves.len() as f64 - 0.02 {
+            props.insert("endOffset".into(), json!(length_at(end)));
+        }
+        let mut frame = std::ptr::null_mut();
+        check(call!(frame_suite.GetATETextFrame(art, &mut frame)))?;
+        let mut spacing = 0.0;
+        let got = ate!(ate_frame.GetSpacing(frame, &mut spacing));
+        release!(ate_frame.Release(frame));
+        check(got)?;
+        if spacing != 0.0 {
+            props.insert("spacing".into(), json!(spacing));
+        }
+        Ok(())
     }
 
     /// The layout of the area text `art`, those of its properties that aren't Paper.js's defaults.
@@ -586,6 +633,27 @@ pub fn link(
         }
         let frame_suite = text.frame.suite;
         check(call!(frame_suite.Link(base, next)))
+    })
+    .unwrap_or(Err(crate::suites::MISSING))
+}
+
+/// Writes where text on a path runs, from `start` to `end` (each a segment's index and where on the
+/// curve after it, Illustrator's T), and the `spacing` of its letters.
+pub fn write_path_range(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+    start: f64,
+    end: f64,
+    spacing: f64,
+) -> Result<(), sdk::ASErr> {
+    with(suites, |text| {
+        let (frame_suite, ate_frame) = (text.frame.suite, text.ate_frame.suite);
+        check(call!(frame_suite.SetOnPathTextTRange(art, start, end)))?;
+        let mut frame = std::ptr::null_mut();
+        check(call!(frame_suite.GetATETextFrame(art, &mut frame)))?;
+        let written = check(ate!(ate_frame.SetSpacing(frame, spacing as f32)));
+        release!(ate_frame.Release(frame));
+        written
     })
     .unwrap_or(Err(crate::suites::MISSING))
 }
@@ -1081,4 +1149,39 @@ fn face(style: &str) -> (u16, &'static str) {
         "normal"
     };
     (weight, slant)
+}
+
+/// The curves of a path of Paper.js's `geometry` (`segments`, each a point or a point with its
+/// handles, relative, and `closed`).
+fn curves(geometry: &Map<String, Json>) -> Vec<CubicBez> {
+    let point = |json: &Json| Some(Point::new(json.get(0)?.as_f64()?, json.get(1)?.as_f64()?));
+    let segments: Vec<(Point, Vec2, Vec2)> = (geometry.get("segments").and_then(Json::as_array))
+        .into_iter()
+        .flatten()
+        .filter_map(|segment| {
+            if segment.get(0)?.is_number() {
+                return Some((point(segment)?, Vec2::ZERO, Vec2::ZERO));
+            }
+            let handle = |index| {
+                segment
+                    .get(index)
+                    .and_then(point)
+                    .map_or(Vec2::ZERO, Point::to_vec2)
+            };
+            Some((point(segment.get(0)?)?, handle(1), handle(2)))
+        })
+        .collect();
+    let closed = geometry.get("closed").and_then(Json::as_bool) == Some(true);
+    let count = if closed {
+        segments.len()
+    } else {
+        segments.len().saturating_sub(1)
+    };
+    (0..count)
+        .map(|i| {
+            let (p0, _, out) = segments[i];
+            let (p1, handle_in, _) = segments[(i + 1) % segments.len()];
+            CubicBez::new(p0, p0 + out, p1 + handle_in, p1)
+        })
+        .collect()
 }
