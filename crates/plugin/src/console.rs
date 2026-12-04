@@ -43,7 +43,7 @@ pub struct Console {
     /// The field's height in lines, which the divider under it sets.
     input_lines: usize,
     lines: Vec<Line>,
-    /// When the console started: the scripts' clock.
+    /// When the console started: the clock of the tool events' times.
     start: Instant,
 }
 
@@ -251,11 +251,10 @@ impl Console {
 
     /// Runs the scripts' timers and frame callbacks that are due.
     pub fn run_timers(&mut self) {
-        let now = self.start.elapsed().as_secs_f64() * 1000.0;
         let due: Vec<u64> = self
             .scripts
             .iter()
-            .filter(|script| script.is_due(now))
+            .filter(|script| script.is_due())
             .map(|script| script.id)
             .collect();
         if due.is_empty() {
@@ -264,7 +263,7 @@ impl Console {
         let _context = AppContext::push(&self.suites, self.plugin);
         for id in due {
             if let Some(script) = self.scripts.iter_mut().find(|script| script.id == id) {
-                script.run_timers(now, &mut self.lines);
+                script.run_timers(&mut self.lines);
             }
             self.after(id);
         }

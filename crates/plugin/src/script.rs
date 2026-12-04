@@ -115,15 +115,17 @@ impl Script {
         self.finish(result, log);
     }
 
-    /// Whether its timers or frame callbacks are due at `now`, in milliseconds.
-    pub fn is_due(&self, now: f64) -> bool {
-        self.runtime.next_turn().is_some_and(|due| due <= now)
+    /// Whether its timers or frame callbacks are due, by its runtime's clock.
+    pub fn is_due(&self) -> bool {
+        self.runtime
+            .next_turn()
+            .is_some_and(|due| due <= self.runtime.time())
     }
 
-    /// Runs its timers and frame callbacks that are due at `now`, in milliseconds.
-    pub fn run_timers(&mut self, now: f64, log: &mut Vec<Line>) {
+    /// Runs its timers and frame callbacks that are due.
+    pub fn run_timers(&mut self, log: &mut Vec<Line>) {
         let result = bridge::refresh(&mut self.runtime, &self.scope)
-            .and_then(|()| self.runtime.run_timers(now));
+            .and_then(|()| self.runtime.run_timers());
         self.finish(result, log);
     }
 

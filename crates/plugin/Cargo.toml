@@ -17,7 +17,7 @@ workspace = true
 [dependencies]
 illustrator-sdk = { path = "../sdk" }
 # Scriptographer's runtime, from scriptographer-core.
-scriptographer-runtime = { git = "https://github.com/lehni/scriptographer-core", rev = "6e352f3d13679660a3b4d11e3be2d81c2835a823", default-features = false, features = ["v8"] }
+scriptographer-runtime = { git = "https://github.com/lehni/scriptographer-core", rev = "392b195", default-features = false, features = ["v8"] }
 serde_json = "1"
 egui = { version = "0.37", features = ["default_fonts"] }
 egui-wgpu = "0.37"
