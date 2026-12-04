@@ -92,7 +92,7 @@ impl Command {
             Self::Run => "Run",
             Self::Stop => "Stop",
             Self::Edit => "Edit",
-            Self::Reveal => "Reveal in Finder",
+            Self::Reveal => "Show in Folder",
             Self::Rename => "Rename…",
             Self::Duplicate => "Duplicate",
             Self::Trash => "Move to Trash",
