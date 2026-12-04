@@ -3,7 +3,7 @@
 
 use illustrator_sdk as sdk;
 use scriptographer_runtime::{Call, Error, Value, handle, method, truthy};
-use serde_json::{Value as Json, json};
+use serde_json::Value as Json;
 
 use super::{Bridge, Handle, with_bridge};
 use crate::suites::{Suites, call, check};
@@ -806,14 +806,14 @@ fn write_style(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(
         call!(style_suite.GetPathStyle(art, &mut style, &mut has_advanced_fill)),
         "reading a style",
     )?;
-    let before = paint(suites, &style);
+    let before = super::read::style_props(suites, &style);
     let mut map = sdk::AIPathStyleMap::default();
     for key in STYLE_KEYS {
         set_style(suites, &mut style, &mut map, key, &props[key]);
     }
     // Only a change: setting it gives the art a new style, whose effects draw again. The
     // gradients made for an unchanged style go again:
-    if paint(suites, &style) == before {
+    if super::read::style_props(suites, &style) == before {
         let gradient_suite = suites.gradient;
         for ai_color in [&style.fill.color, &style.stroke.color] {
             if ai_color.kind == sdk::AIColorTag_kGradient {
@@ -860,7 +860,7 @@ pub fn write_current_style(
 }
 
 /// The style properties Paper.js and Illustrator's paths share.
-pub const STYLE_KEYS: [&str; 8] = [
+pub const STYLE_KEYS: [&str; 9] = [
     "fillColor",
     "strokeColor",
     "strokeWidth",
@@ -869,6 +869,7 @@ pub const STYLE_KEYS: [&str; 8] = [
     "miterLimit",
     "dashArray",
     "dashOffset",
+    "fillRule",
 ];
 
 /// Sets Paper.js's style property `key` to `value` in `style`, Paper.js's default for null, and
@@ -944,6 +945,10 @@ fn set_style(
             stroke.dash.offset = value.as_f64().unwrap_or(0.0) as f32;
             stroke_map.dash.offset = 1;
         }
+        "fillRule" => {
+            style.evenodd = sdk::AIBoolean::from(value == "evenodd");
+            map.evenodd = 1;
+        }
         _ => {}
     }
 }
@@ -991,21 +996,6 @@ fn color_map(color: &sdk::AIColor) -> sdk::AIColorMap {
         _ => {}
     }
     map
-}
-
-/// What of `style` Paper.js writes, to compare.
-fn paint(suites: &Suites, style: &sdk::AIPathStyle) -> Json {
-    let (fill, stroke) = (&style.fill, &style.stroke);
-    json!([
-        (style.fillPaint != 0).then(|| super::read::color(suites, &fill.color)),
-        (style.strokePaint != 0).then(|| super::read::color(suites, &stroke.color)),
-        stroke.width,
-        stroke.cap,
-        stroke.join,
-        stroke.miterLimit,
-        &stroke.dash.array[..stroke.dash.length.clamp(0, 6) as usize],
-        stroke.dash.offset,
-    ])
 }
 
 /// A colour as Paper.js writes it: RGB components, or its type and components (`["gray", 0.5]`),
@@ -1221,10 +1211,19 @@ fn write_attributes(
         if selected {
             attributes |= sdk::AIArtUserAttr_kArtSelected;
         }
-        let which = sdk::AIArtUserAttr_kArtHidden
+        let mut which = sdk::AIArtUserAttr_kArtHidden
             | sdk::AIArtUserAttr_kArtLocked
-            | sdk::AIArtUserAttr_kArtSelected
-            | sdk::AIArtUserAttr_kArtIsTextWrap;
+            | sdk::AIArtUserAttr_kArtSelected;
+        // Illustrator wraps text around compound paths, not their paths:
+        let compound = sdk::AIArtUserAttr_kArtPartOfCompound as i32;
+        let mut part_of_compound = 0;
+        sdk_result(
+            call!(art_suite.GetArtUserAttr(art, compound, &mut part_of_compound)),
+            "reading attributes",
+        )?;
+        if part_of_compound == 0 {
+            which |= sdk::AIArtUserAttr_kArtIsTextWrap;
+        }
         sdk_result(
             call!(art_suite.SetArtUserAttr(art, which as i32, attributes as i32)),
             "writing attributes",

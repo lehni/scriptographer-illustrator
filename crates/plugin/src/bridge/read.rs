@@ -351,6 +351,7 @@ pub fn current_style(suites: &Suites) -> Result<Map<String, Json>, sdk::ASErr> {
         ("miterLimit", stroke.miterLimit),
         ("dashArray", stroke.dash.length),
         ("dashOffset", stroke.dash.offset),
+        ("fillRule", map.evenodd),
     ];
     for (key, is_known) in known {
         if is_known == 0 {
@@ -399,7 +400,7 @@ fn is_shared(
 
 /// The paint of `style` as Paper.js's style properties, the stroke's also without a stroke colour,
 /// as Paper.js keeps them too.
-fn style_props(suites: &Suites, style: &sdk::AIPathStyle) -> Map<String, Json> {
+pub fn style_props(suites: &Suites, style: &sdk::AIPathStyle) -> Map<String, Json> {
     let (fill, stroke) = (&style.fill, &style.stroke);
     let paint = |painted: sdk::AIBoolean, color| {
         if painted != 0 {
@@ -428,6 +429,14 @@ fn style_props(suites: &Suites, style: &sdk::AIPathStyle) -> Map<String, Json> {
         ("miterLimit", json!(stroke.miterLimit)),
         ("dashArray", json!(dashes)),
         ("dashOffset", json!(stroke.dash.offset)),
+        (
+            "fillRule",
+            json!(if style.evenodd != 0 {
+                "evenodd"
+            } else {
+                "nonzero"
+            }),
+        ),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_owned(), value))

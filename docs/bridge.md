@@ -9,7 +9,7 @@ Each open Illustrator document is a project whose `project.host` reads Illustrat
 ## Reading: the `Host` functions
 
 - `getChildren(key)`: the records of a container's children, bottom first, as `HostColumns`: `keys`, `types` (Layer, Group, Path, CompoundPath, PointText, AreaText, PathText, SymbolItem, Raster, HostItem for everything not mapped yet), `flags` (selected, visible, locked, clipMask, guide), `names`. `null` is the document: its layers.
-- `getContent(key)`: the item's Paper.js JSON: segments (y negated), closed, fill and stroke (flat colours, gradients and patterns, width, cap, join, miter, dash), opacity, blend mode; text with its runs, paragraphs, text path and layout (a linked frame gives the keys it's `linked` with instead of its story); a symbol instance its matrix and `["@symbol/<name>"]`; raster art its matrix and size.
+- `getContent(key)`: the item's Paper.js JSON: segments (y negated), closed, fill and stroke (flat colours, gradients and patterns, width, cap, join, miter, dash, fill rule), opacity, blend mode; text with its runs, paragraphs, text path and layout (a linked frame gives the keys it's `linked` with instead of its story); a symbol instance its matrix and `["@symbol/<name>"]`; raster art its matrix and size.
 - `getStory(key)`: a linked frame's story, its runs and paragraphs, once for all its frames.
 - `getImage(key)`: raster art's pixels, in a canvas of its size, as straight RGBA.
 - `getBounds(key)`: bounds, stroke bounds, rough bounds (`AIArtSuite::GetArtTransformBounds` with the matching flags).
