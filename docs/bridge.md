@@ -9,12 +9,12 @@ Each open Illustrator document is a project whose `project.host` reads Illustrat
 ## Reading: the `Host` functions
 
 - `getChildren(key)`: the records of a container's children, bottom first, as `HostColumns`: `keys`, `types` (Layer, Group, Path, CompoundPath, PointText, AreaText, PathText, SymbolItem, Raster, HostItem for everything not mapped yet), `flags` (selected, visible, locked, clipMask, guide), `names`. `null` is the document: its layers.
-- `getContent(key)`: the item's Paper.js JSON: segments (y negated), closed, fill and stroke (flat colours and gradients, width, cap, join, miter, dash), opacity, blend mode; text with its runs, paragraphs, text path and layout (a linked frame gives the keys it's `linked` with instead of its story); a symbol instance its matrix and `["@symbol/<name>"]`; raster art its matrix and size.
+- `getContent(key)`: the item's Paper.js JSON: segments (y negated), closed, fill and stroke (flat colours, gradients and patterns, width, cap, join, miter, dash), opacity, blend mode; text with its runs, paragraphs, text path and layout (a linked frame gives the keys it's `linked` with instead of its story); a symbol instance its matrix and `["@symbol/<name>"]`; raster art its matrix and size.
 - `getStory(key)`: a linked frame's story, its runs and paragraphs, once for all its frames.
 - `getImage(key)`: raster art's pixels, in a canvas of its size, as straight RGBA.
 - `getBounds(key)`: bounds, stroke bounds, rough bounds (`AIArtSuite::GetArtTransformBounds` with the matching flags).
 - `getAncestorKeys(key)`: parent chain, for `getItemByKey`.
-- `getDefinition(key)` / `getDefinitionKeys(class)`: the document's symbols, keyed `symbol/<name>`, as `SymbolDefinition`s of their art; no patterns yet.
+- `getDefinition(key)` / `getDefinitionKeys(class)`: the document's symbols, keyed `symbol/<name>`, as `SymbolDefinition`s of their art (with its clip groups), and its patterns, keyed `pattern/<name>`, as `PatternDefinition`s of their art and tile size. Illustrator repeats a pattern's tile in a grid: a script's pattern goes in as one cell of its repeat with its tiles, as Paper.js's SVG export writes patterns, and reads back as that cell. Illustrator takes the bounds of the art as the tile, also where it's clipped, so tiles that reach beyond the cell, as shifted and overlapping ones do, aren't written yet: they'd need cutting at the cell's edges, as the Pattern Options panel does.
 
 ## Writing: `takeChanges()` after each run
 
@@ -36,7 +36,7 @@ Between runs the user edits the document: on Illustrator's change notifiers (art
 
 ## Scope
 
-Layers, groups, paths and compound paths, their selection and paint (flat colours and gradients); text (point, area and on a path, linked into stories, with character and paragraph styles, columns and text wrap); symbols; raster art. Not yet: patterns, placed (linked) images, which read as `HostItem`s, and Paper.js's balanced line wrap, which Illustrator has no counterpart for. Paragraph styles go through version 101 of the ATE ParaFeatures suite: the 2026 SDK header's later version doesn't match the table Illustrator registers.
+Layers, groups, paths and compound paths, their selection and paint (flat colours, gradients and patterns); text (point, area and on a path, linked into stories, with character and paragraph styles, columns and text wrap); symbols; raster art. Not yet: placed (linked) images, which read as `HostItem`s, and Paper.js's balanced line wrap, which Illustrator has no counterpart for. Paragraph styles go through version 101 of the ATE ParaFeatures suite: the 2026 SDK header's later version doesn't match the table Illustrator registers.
 
 ## Layout
 

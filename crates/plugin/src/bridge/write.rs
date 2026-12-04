@@ -326,22 +326,73 @@ fn write_definition(call: &mut dyn Call<Handle>, definition: &Handle) -> Result<
         return Ok(key);
     }
     let class = call.get(definition, "className")?;
-    if call.to_string(&class)? != "SymbolDefinition" {
-        return Err(Error::Type(
-            "only symbol definitions are written yet".into(),
-        ));
-    }
+    let class = call.to_string(&class)?;
     let definition_item = handle(call.get(definition, "item")?, "item")?;
-    let json = export(call, &definition_item)?;
     let name = match call.get(definition, "name")? {
         Value::String(name) if !name.is_empty() => Some(name),
         _ => None,
     };
-    let key = with_bridge(call, |bridge| {
-        super::symbol::new_definition(&bridge.suites, &json, name.as_deref())
-    })??;
+    let key = match class.as_str() {
+        "SymbolDefinition" => {
+            let json = export(call, &definition_item)?;
+            with_bridge(call, |bridge| {
+                super::symbol::new_definition(&bridge.suites, &json, name.as_deref())
+            })??
+        }
+        "PatternDefinition" => {
+            // Illustrator repeats one cell, so it gets the cell as Paper.js's SVG export makes it:
+            // the tiles that reach into it, in the order they're drawn:
+            let repeat = method(call, definition, "_getRepeat", &[])?;
+            if !truthy(&repeat) {
+                return Err(Error::Type(
+                    "Patterns without a tile size aren't written".into(),
+                ));
+            }
+            let bounds = call.get(&handle(repeat, "repeat")?, "bounds")?;
+            let offsets = method(
+                call,
+                definition,
+                "_getOffsets",
+                std::slice::from_ref(&bounds),
+            )?;
+            let offsets = handle(offsets, "_getOffsets()")?;
+            let length = call.get(&offsets, "length")?;
+            let tiles = (0..call.to_number(&length)? as usize)
+                .map(|index| {
+                    let offset = call.get(&offsets, &index.to_string())?;
+                    let tile = method(call, &definition_item, "clone", &[Value::Bool(false)])?;
+                    let tile = handle(tile, "clone()")?;
+                    method(call, &tile, "translate", &[offset])?;
+                    export(call, &tile)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let cell = numbers(
+                call,
+                &handle(bounds, "bounds")?,
+                ["x", "y", "width", "height"],
+            )?;
+            with_bridge(call, |bridge| {
+                super::pattern::new_definition(&bridge.suites, &tiles, cell, name.as_deref())
+            })??
+        }
+        _ => return Err(Error::Type(format!("{class}s aren't written yet"))),
+    };
     call.set(definition, "key", &Value::String(key.clone()))?;
     Ok(key)
+}
+
+/// The numbers of `object`'s properties `keys`.
+fn numbers<const N: usize>(
+    call: &mut dyn Call<Handle>,
+    object: &Handle,
+    keys: [&str; N],
+) -> Result<[f64; N], Error> {
+    let mut numbers = [0.0; N];
+    for (number, key) in numbers.iter_mut().zip(keys) {
+        let value = call.get(object, key)?;
+        *number = call.to_number(&value)?;
+    }
+    Ok(numbers)
 }
 
 /// Updates the art of `item` for what `flags` say changed.
@@ -515,8 +566,18 @@ pub fn build(
     if kind == "Path" {
         write_path_props(suites, art, props, true, true)?;
     } else {
+        // Paper.js's groups are clipped by the child that is a clipping mask, Illustrator's need
+        // to be clipped before a child can be one:
+        let children = props["children"].as_array().into_iter().flatten();
+        if kind == "Group" && children.clone().any(|child| child[1]["clipMask"] == true) {
+            let group_suite = suites.group;
+            sdk_result(
+                call!(group_suite.SetGroupClipped(art, 1)),
+                "clipping a group",
+            )?;
+        }
         // Bottom first, each on top of the ones before it:
-        for child in props["children"].as_array().into_iter().flatten() {
+        for child in children {
             build(
                 suites,
                 child,
@@ -527,6 +588,14 @@ pub fn build(
         if kind == "CompoundPath" {
             write_compound_props(suites, art, props)?;
         }
+    }
+    if props["clipMask"] == true {
+        let art_suite = suites.art;
+        let mask = sdk::AIArtUserAttr_kArtIsClipMask as i32;
+        sdk_result(
+            call!(art_suite.SetArtUserAttr(art, mask, mask)),
+            "making a clipping mask",
+        )?;
     }
     Ok(art)
 }
@@ -894,6 +963,20 @@ fn color_map(color: &sdk::AIColor) -> sdk::AIColorMap {
             };
         }
         sdk::AIColorTag_kGrayColor => map.c.g = sdk::AIGrayColorStyleMap { gray: 1 },
+        sdk::AIColorTag_kPattern => {
+            map.c.p = sdk::AIPatternStyleMap {
+                pattern: 1,
+                shiftDist: 1,
+                shiftAngle: 1,
+                scale: 1,
+                rotate: 1,
+                reflect: 1,
+                reflectAngle: 1,
+                shearAngle: 1,
+                shearAxis: 1,
+                transform: 1,
+            };
+        }
         sdk::AIColorTag_kGradient => {
             map.c.b = sdk::AIGradientStyleMap {
                 gradient: 1,
@@ -926,7 +1009,7 @@ fn paint(suites: &Suites, style: &sdk::AIPathStyle) -> Json {
 }
 
 /// A colour as Paper.js writes it: RGB components, or its type and components (`["gray", 0.5]`),
-/// or a gradient, which becomes a new gradient of the document's.
+/// a gradient, which becomes a new gradient of the document's, or a pattern of the document's.
 pub(super) fn color(suites: &Suites, json: &Json) -> Option<sdk::AIColor> {
     let mut values = json.as_array()?.as_slice();
     // Outside a dictionary, Paper.js names the class first:
@@ -937,8 +1020,10 @@ pub(super) fn color(suites: &Suites, json: &Json) -> Option<sdk::AIColor> {
         Json::String(kind) => (kind.as_str(), &values[1..]),
         _ => ("rgb", values),
     };
-    if kind == "gradient" {
-        return gradient(suites, components);
+    match kind {
+        "gradient" => return gradient(suites, components),
+        "pattern" => return pattern(suites, components),
+        _ => {}
     }
     let number = |index: usize| components.get(index).and_then(Json::as_f64);
     let mut color = sdk::AIColor::default();
@@ -961,6 +1046,18 @@ pub(super) fn color(suites: &Suites, json: &Json) -> Option<sdk::AIColor> {
         _ => return None,
     }
     Some(color)
+}
+
+/// A pattern colour from Paper.js's `[["@pattern/<name>"], matrix]`, for a pattern with a key.
+fn pattern(suites: &Suites, values: &[Json]) -> Option<sdk::AIColor> {
+    let key = values.first()?.get(0)?.as_str()?.strip_prefix('@')?;
+    let mut matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    if let Some(values) = values.get(1).and_then(Json::as_array) {
+        // Outside a dictionary, Paper.js names the class first:
+        let values = values.iter().filter_map(Json::as_f64).collect::<Vec<_>>();
+        matrix = values.try_into().ok()?;
+    }
+    super::pattern::pattern_color(suites, key, matrix)
 }
 
 /// A gradient colour from Paper.js's `[["Gradient", stops, radial], origin, destination,

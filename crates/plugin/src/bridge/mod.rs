@@ -3,6 +3,7 @@
 //! once a script ran. Adapted from VectorCraft's bridge (MIT/Apache-2.0).
 
 mod keys;
+pub mod pattern;
 pub mod raster;
 pub mod read;
 pub mod symbol;
@@ -672,7 +673,7 @@ fn get_ancestor_keys(
     Ok(Value::Js(call.new_array(&keys)?))
 }
 
-/// `host.getDefinition(key)`: the symbol `key` names, as Paper.js JSON.
+/// `host.getDefinition(key)`: the symbol or pattern `key` names, as Paper.js JSON.
 fn get_definition(
     call: &mut dyn Call<Handle>,
     _this: &Value<Handle>,
@@ -681,12 +682,15 @@ fn get_definition(
     let Some(Value::String(key)) = args.first() else {
         return Err(Error::Script("getDefinition: no key".into()));
     };
-    let json = with_bridge(call, |bridge| symbol::definition(&bridge.suites, key))?
-        .map_err(sdk_error("getDefinition"))?;
+    let json = with_bridge(call, |bridge| match key.starts_with(pattern::PREFIX) {
+        true => pattern::definition(&bridge.suites, key),
+        false => symbol::definition(&bridge.suites, key),
+    })?
+    .map_err(sdk_error("getDefinition"))?;
     Ok(json.map_or(Value::Null, |json| Value::String(json.to_string())))
 }
 
-/// `host.getDefinitionKeys(class)`: the keys of the document's symbols; no patterns yet.
+/// `host.getDefinitionKeys(class)`: the keys of the document's symbols or patterns.
 fn get_definition_keys(
     call: &mut dyn Call<Handle>,
     _this: &Value<Handle>,
@@ -695,6 +699,10 @@ fn get_definition_keys(
     let keys = match args.first() {
         Some(Value::String(class)) if class == "SymbolDefinition" => {
             with_bridge(call, |bridge| symbol::definition_keys(&bridge.suites))?
+                .map_err(sdk_error("getDefinitionKeys"))?
+        }
+        Some(Value::String(class)) if class == "PatternDefinition" => {
+            with_bridge(call, |bridge| pattern::definition_keys(&bridge.suites))?
                 .map_err(sdk_error("getDefinitionKeys"))?
         }
         _ => Vec::new(),

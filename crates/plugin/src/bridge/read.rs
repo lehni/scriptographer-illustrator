@@ -24,7 +24,7 @@ pub const TYPE_NAMES: [&str; 10] = [
 ];
 const LAYER: u8 = 0;
 const GROUP: u8 = 1;
-const PATH: u8 = 2;
+pub const PATH: u8 = 2;
 const COMPOUND_PATH: u8 = 3;
 pub const POINT_TEXT: u8 = 5;
 pub const AREA_TEXT: u8 = 6;
@@ -245,7 +245,17 @@ pub fn tree(suites: &Suites, art: sdk::AIArtHandle) -> Result<Option<Json>, sdk:
                 .collect::<Result<Vec<_>, _>>()?;
             Some(json!(["Group", { "children": children }]))
         }
-        PATH | COMPOUND_PATH => Some(content(suites, art)?),
+        PATH | COMPOUND_PATH => {
+            let mut json = content(suites, art)?;
+            if let Some(props) = json.get_mut(1).and_then(Json::as_object_mut) {
+                let art_suite = suites.art;
+                let mut attributes = 0;
+                let mask = sdk::AIArtUserAttr_kArtIsClipMask as i32;
+                check(call!(art_suite.GetArtUserAttr(art, mask, &mut attributes)))?;
+                props.insert("clipMask".into(), Json::Bool(attributes != 0));
+            }
+            Some(json)
+        }
         _ => None,
     })
 }
@@ -317,8 +327,24 @@ pub fn current_style(suites: &Suites) -> Result<Map<String, Json>, sdk::ASErr> {
     let mut props = style_props(suites, &style);
     let stroke = &map.stroke;
     let known = [
-        ("fillColor", map.fillPaint),
-        ("strokeColor", map.strokePaint),
+        (
+            "fillColor",
+            is_shared(
+                style.fillPaint,
+                map.fillPaint,
+                &style.fill.color,
+                &map.fill.color,
+            ),
+        ),
+        (
+            "strokeColor",
+            is_shared(
+                style.strokePaint,
+                map.strokePaint,
+                &style.stroke.color,
+                &map.stroke.color,
+            ),
+        ),
         ("strokeWidth", stroke.width),
         ("strokeCap", stroke.cap),
         ("strokeJoin", stroke.join),
@@ -332,6 +358,43 @@ pub fn current_style(suites: &Suites) -> Result<Map<String, Json>, sdk::ASErr> {
         }
     }
     Ok(props)
+}
+
+/// Whether the selection shares whether it's `painted`, as `painted_map` tells, and when it is,
+/// every part of `color` that Paper.js reads, as `map` tells.
+fn is_shared(
+    painted: sdk::AIBoolean,
+    painted_map: sdk::AIBoolean,
+    color: &sdk::AIColor,
+    map: &sdk::AIColorMap,
+) -> sdk::AIBoolean {
+    if painted_map == 0 || painted == 0 {
+        return painted_map;
+    }
+    // SAFETY: the union's field is the one `color.kind` names, as `map`'s is.
+    let parts = unsafe {
+        let c = &map.c;
+        match color.kind {
+            sdk::AIColorTag_kGrayColor => vec![c.g.gray],
+            sdk::AIColorTag_kThreeColor => vec![c.rgb.red, c.rgb.green, c.rgb.blue],
+            sdk::AIColorTag_kFourColor => vec![c.f.cyan, c.f.magenta, c.f.yellow, c.f.black],
+            sdk::AIColorTag_kGradient => {
+                let b = c.b;
+                vec![
+                    b.gradient,
+                    b.gradientOrigin,
+                    b.gradientAngle,
+                    b.gradientLength,
+                    b.matrix,
+                    b.hiliteAngle,
+                    b.hiliteLength,
+                ]
+            }
+            sdk::AIColorTag_kPattern => vec![c.p.pattern, c.p.transform],
+            _ => vec![],
+        }
+    };
+    sdk::AIBoolean::from(map.kind != 0 && parts.iter().all(|&part| part != 0))
 }
 
 /// The paint of `style` as Paper.js's style properties, the stroke's also without a stroke colour,
@@ -371,8 +434,8 @@ fn style_props(suites: &Suites, style: &sdk::AIPathStyle) -> Map<String, Json> {
     .collect()
 }
 
-/// A colour as Paper.js writes it: RGB components, `["gray", lightness]`, or a gradient. CMYK
-/// becomes RGB; spot colours and patterns aren't read yet (null).
+/// A colour as Paper.js writes it: RGB components, `["gray", lightness]`, a gradient or a pattern.
+/// CMYK becomes RGB; spot colours aren't read yet (null).
 pub fn color(suites: &Suites, color: &sdk::AIColor) -> Json {
     // SAFETY: the union's field is the one `kind` names.
     unsafe {
@@ -387,6 +450,9 @@ pub fn color(suites: &Suites, color: &sdk::AIColor) -> Json {
                 json!([channel(f.cyan), channel(f.magenta), channel(f.yellow)])
             }
             sdk::AIColorTag_kGradient => gradient(suites, &color.c.b).unwrap_or(Json::Null),
+            sdk::AIColorTag_kPattern => {
+                super::pattern::color(suites, &color.c.p).unwrap_or(Json::Null)
+            }
             _ => Json::Null,
         }
     }

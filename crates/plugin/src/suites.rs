@@ -54,10 +54,13 @@ pub struct Suites {
     pub art_style_parser: &'static sdk::AIArtStyleParserSuite,
     pub gradient: &'static sdk::AIGradientSuite,
     pub symbol: &'static sdk::AISymbolSuite,
+    pub pattern: &'static sdk::AIPatternSuite,
+    pub hard_soft: &'static sdk::AIHardSoftSuite,
+    pub group: &'static sdk::AIGroupSuite,
 }
 
 /// The name and version of each suite, as `Suites` holds them, to acquire and release them.
-const SUITES: [(&CStr, u32); 24] = [
+const SUITES: [(&CStr, u32); 27] = [
     (sdk::kSPAccessSuite, sdk::kSPAccessSuiteVersion),
     (sdk::kAINotifierSuite, sdk::kAINotifierSuiteVersion),
     (
@@ -91,6 +94,9 @@ const SUITES: [(&CStr, u32); 24] = [
     ),
     (sdk::kAIGradientSuite, sdk::kAIGradientSuiteVersion),
     (sdk::kAISymbolSuite, sdk::kAISymbolSuiteVersion),
+    (sdk::kAIPatternSuite, sdk::kAIPatternSuiteVersion),
+    (sdk::kAIHardSoftSuite, sdk::kAIHardSoftSuiteVersion),
+    (sdk::kAIGroupSuite, sdk::kAIGroupSuiteVersion),
 ];
 
 impl Suites {
@@ -137,6 +143,9 @@ impl Suites {
                 art_style_parser: &*pointers[21].cast(),
                 gradient: &*pointers[22].cast(),
                 symbol: &*pointers[23].cast(),
+                pattern: &*pointers[24].cast(),
+                hard_soft: &*pointers[25].cast(),
+                group: &*pointers[26].cast(),
             })
         }
     }
