@@ -270,3 +270,29 @@ pub fn checkbox(ui: &mut Ui, on: &mut bool) -> Response {
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, ""));
     resp
 }
+
+/// A button as Illustrator's dialogs have: rounded ends and an outline in the text's colour, without
+/// a fill, the outline twice as thick when it's the dialog's `default` one.
+pub fn dialog_button(ui: &mut Ui, text: &str, default: bool) -> Response {
+    const HEIGHT: f32 = 26.0;
+    const PADDING: f32 = 18.0;
+    let t = Tokens::get(ui.ctx());
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, t.text);
+    let width = (galley.size().x + 2.0 * PADDING).max(70.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click());
+    let enabled = ui.is_enabled();
+    let color = if enabled { t.text } else { t.icon_disabled };
+    if enabled && resp.is_pointer_button_down_on() {
+        ui.painter().rect_filled(rect, HEIGHT / 2.0, t.tool_active);
+    } else if enabled && resp.hovered() {
+        ui.painter().rect_filled(rect, HEIGHT / 2.0, t.hover);
+    }
+    let stroke = egui::Stroke::new(if default { 2.0 } else { 1.0 }, color);
+    ui.painter()
+        .rect_stroke(rect, HEIGHT / 2.0, stroke, egui::StrokeKind::Inside);
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, color);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    resp
+}

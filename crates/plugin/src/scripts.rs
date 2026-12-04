@@ -17,7 +17,7 @@ use egui::{Align2, FontId, Sense, Ui, vec2};
 use illustrator_sdk as sdk;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWorkspace};
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
 
 use crate::console::Console;
 use crate::folders::{self, ScriptFolder};
@@ -42,6 +42,14 @@ pub struct Scripts {
     /// console last said.
     active: Option<PathBuf>,
     running: Vec<PathBuf>,
+    /// The context menu that shows, as the commands of its items, separators as `None`.
+    menu: Vec<Option<Command>>,
+    /// The script or folder renamed in its row, the name as typed, and whether its field takes
+    /// the focus yet.
+    renaming: Option<(PathBuf, String, bool)>,
+    /// A click on the selected row's name, which renames it, as in the Finder, unless it turns
+    /// into a double click until the time given.
+    rename_click: Option<(PathBuf, f64)>,
 }
 
 struct Entry {
@@ -60,7 +68,44 @@ enum Action {
     Select,
     Toggle,
     Edit,
+    Menu,
+}
+
+/// What the rows' context menu does to the row's script or folder.
+#[derive(Clone, Copy)]
+enum Command {
+    Run,
+    Stop,
+    Edit,
+    Reveal,
+    Rename,
+    Duplicate,
+    Trash,
+    NewScript,
+    NewFolder,
     ManageFolders,
+}
+
+impl Command {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Run => "Run",
+            Self::Stop => "Stop",
+            Self::Edit => "Edit",
+            Self::Reveal => "Reveal in Finder",
+            Self::Rename => "Rename…",
+            Self::Duplicate => "Duplicate",
+            Self::Trash => "Move to Trash",
+            Self::NewScript => "New Script…",
+            Self::NewFolder => "New Folder…",
+            Self::ManageFolders => "Manage Script Folders…",
+        }
+    }
+}
+
+/// The rows' context menu.
+fn menu_id() -> egui::Id {
+    egui::Id::NULL.with("scripts-menu")
 }
 
 impl Scripts {
@@ -79,6 +124,9 @@ impl Scripts {
             tools: HashMap::new(),
             active: None,
             running: Vec::new(),
+            menu: Vec::new(),
+            renaming: None,
+            rename_click: None,
         }
     }
 
@@ -175,14 +223,53 @@ impl Scripts {
                                 Some(Action::Select) => self.selected = Some(entry.path.clone()),
                                 Some(Action::Toggle) => self.toggle(&entry.path),
                                 Some(Action::Edit) => edit = Some(entry.path.clone()),
-                                Some(Action::ManageFolders) => crate::dialogs::show_folders(),
+                                Some(Action::Menu) => {
+                                    self.selected = Some(entry.path.clone());
+                                    self.show_menu(ui.ctx(), *depth, entry);
+                                }
                                 None => {}
                             }
                         }
                     });
             });
         });
-        self.keys(ui.ctx(), &rows, &mut run, &mut edit);
+        // What the context menu asked for, on the selected row, as it's the one right-clicked:
+        let command = crate::dropdown::picked(ui.ctx(), menu_id())
+            .and_then(|index| self.menu.get(index).copied().flatten());
+        if let (Some(command), Some(path)) = (command, self.selected.clone()) {
+            match command {
+                Command::Run => run = Some(path),
+                Command::Stop => stop = true,
+                Command::Edit => edit = Some(path),
+                Command::Reveal => reveal(&path),
+                Command::Rename => self.start_rename(&path),
+                Command::Duplicate => self.duplicate(&path),
+                Command::Trash => {
+                    if trash(&path) {
+                        self.selected = None;
+                    }
+                }
+                Command::NewScript => create = Some(Create::Script),
+                Command::NewFolder => create = Some(Create::Folder),
+                Command::ManageFolders => crate::dialogs::show_folders(),
+            }
+        }
+        if let Some((path, at)) = self.rename_click.clone() {
+            let now = ui.input(|input| input.time);
+            if self.selected.as_ref() != Some(&path) || self.renaming.is_some() {
+                self.rename_click = None;
+            } else if now >= at {
+                self.rename_click = None;
+                self.start_rename(&path);
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(at - now));
+            }
+        }
+        // The keys type into the name while a row is renamed:
+        if self.renaming.is_none() {
+            self.keys(ui.ctx(), &rows, &mut run, &mut edit);
+        }
         if toggle {
             toggle_console();
         }
@@ -222,9 +309,54 @@ impl Scripts {
         }
     }
 
-    /// A new folder in `folder`, named in Illustrator's dialog, which suggests the first free
-    /// Untitled N, as in Scriptographer.
-    fn new_folder(&self, folder: &Path) -> Option<PathBuf> {
+    /// Shows the context menu of the row of `entry` at `depth`: what can be done with its script or
+    /// folder. The script folders are the panel's, and the Examples the plug-in's, so what would
+    /// change them is disabled.
+    fn show_menu(&mut self, ctx: &egui::Context, depth: usize, entry: &Entry) {
+        let can_change = self.can_change(&entry.path);
+        let new =
+            [Command::NewScript, Command::NewFolder].map(|command| Some((command, can_change)));
+        let items: Vec<Option<(Command, bool)>> = if !entry.folder {
+            let running = self.running.contains(&entry.path);
+            let mut items = vec![Some((Command::Run, true))];
+            items.extend(running.then_some(Some((Command::Stop, true))));
+            items.extend([Some((Command::Edit, true)), Some((Command::Reveal, true))]);
+            items.extend(
+                [Command::Rename, Command::Duplicate, Command::Trash]
+                    .map(|command| Some((command, can_change))),
+            );
+            items.push(None);
+            items.extend(new);
+            items
+        } else if depth == 0 {
+            let mut items = new.to_vec();
+            items.extend([
+                Some((Command::Reveal, true)),
+                None,
+                Some((Command::ManageFolders, true)),
+            ]);
+            items
+        } else {
+            let mut items = new.to_vec();
+            items.push(Some((Command::Reveal, true)));
+            items.extend(
+                [Command::Rename, Command::Trash].map(|command| Some((command, can_change))),
+            );
+            items
+        };
+        self.menu = items
+            .iter()
+            .map(|item| item.map(|(command, _)| command))
+            .collect();
+        let items = (items.iter())
+            .map(|item| item.map(|(command, enabled)| (command.title().to_owned(), enabled)))
+            .collect();
+        crate::dropdown::context(ctx, menu_id(), items);
+    }
+
+    /// A name asked for in Illustrator's dialog `title`, which suggests `name`; none when cancelled,
+    /// empty, or not a name for a file.
+    fn ask_name(&self, title: &str, name: &str) -> Option<String> {
         let user = OptionalSuite::<sdk::AIUserSuite>::acquire(
             self.suites.basic,
             sdk::kAIUserSuite,
@@ -232,8 +364,8 @@ impl Scripts {
         )?;
         let user_suite = user.suite;
         let text = |text: &str| UnicodeString::new(self.suites.unicode_string, text);
-        let (title, label) = (text("New Folder"), text("Name:"));
-        let mut name = text(&free_name(folder, "Untitled", ""));
+        let (title, label) = (text(title), text("Name:"));
+        let mut name = text(name);
         let asked = call!(user_suite.GetInputFromUser(
             title.raw(),
             std::ptr::null(),
@@ -243,12 +375,94 @@ impl Scripts {
             std::ptr::null_mut(),
             0
         ));
-        let name = name.text();
-        if asked != 0 || name.trim().is_empty() || name.contains('/') {
-            return None;
-        }
-        let path = folder.join(name.trim());
+        let name = name.text().trim().to_owned();
+        (asked == 0 && !name.is_empty() && !name.contains('/')).then_some(name)
+    }
+
+    /// A new folder in `folder`, named in Illustrator's dialog, which suggests the first free
+    /// Untitled N, as in Scriptographer.
+    fn new_folder(&self, folder: &Path) -> Option<PathBuf> {
+        let name = self.ask_name("New Folder", &free_name(folder, "Untitled", ""))?;
+        let path = folder.join(name);
         std::fs::create_dir(&path).ok().map(|()| path)
+    }
+
+    /// Whether `path` may change: not when it's in the Examples, which are the plug-in's.
+    fn can_change(&self, path: &Path) -> bool {
+        !(self.folders.borrow().iter())
+            .any(|folder| folder.is_examples && path.starts_with(&folder.path))
+    }
+
+    /// Starts renaming the script or folder `path` in its row: a script folder by the name in the
+    /// list, as Manage Script Folders does, the others by their file's name.
+    fn start_rename(&mut self, path: &Path) {
+        let listed = (self.folders.borrow().iter())
+            .find(|folder| folder.path == path)
+            .map(|folder| folder.name.clone());
+        let name = listed.unwrap_or_else(|| file_name(path));
+        self.renaming = Some((path.to_path_buf(), name, true));
+    }
+
+    /// Renames the script or folder `path` to `name`, unless one of it is there; selected, and open
+    /// as it was. A script keeps its extension when the name has none, so it stays in the panel.
+    fn rename(&mut self, path: &Path, name: &str) {
+        let name = name.trim();
+        if name.is_empty() || name.contains('/') {
+            return;
+        }
+        let listed = self
+            .folders
+            .borrow()
+            .iter()
+            .position(|folder| folder.path == path);
+        if let Some(index) = listed {
+            let mut folders = self.folders.borrow_mut();
+            folders[index].name = name.to_owned();
+            folders::save(&self.suites, &folders);
+            return;
+        }
+        let Some(folder) = path.parent() else {
+            return;
+        };
+        let mut name = name.to_owned();
+        if path.is_file()
+            && Path::new(&name).extension().is_none()
+            && let Some(extension) = path.extension()
+        {
+            name = format!("{name}.{}", extension.to_string_lossy());
+        }
+        let renamed = folder.join(name);
+        if renamed == path || renamed.exists() || std::fs::rename(path, &renamed).is_err() {
+            return;
+        }
+        // Its open folders, and itself, stay open under their new path:
+        let moved: Vec<PathBuf> = (self.open.iter())
+            .filter(|open| open.starts_with(path))
+            .cloned()
+            .collect();
+        for open in moved {
+            self.open.remove(&open);
+            if let Ok(rest) = open.strip_prefix(path) {
+                self.open.insert(renamed.join(rest));
+            }
+        }
+        self.selected = Some(renamed);
+    }
+
+    /// A copy of the script `path` next to it, named as the Finder names copies; selected.
+    fn duplicate(&mut self, path: &Path) {
+        let (Some(folder), Some(stem)) = (path.parent(), path.file_stem()) else {
+            return;
+        };
+        let extension = path
+            .extension()
+            .map(|extension| format!(".{}", extension.to_string_lossy()))
+            .unwrap_or_default();
+        let base = format!("{} copy", stem.to_string_lossy());
+        let copy = folder.join(free_name(folder, &base, &extension));
+        if std::fs::copy(path, &copy).is_ok() {
+            self.selected = Some(copy);
+        }
     }
 
     /// Asks for a folder of scripts, and adds it to the script folders.
@@ -263,6 +477,51 @@ impl Scripts {
             });
             folders::save(&self.suites, &folders);
             self.open.insert(path);
+        }
+    }
+
+    /// The field that renames its row's script or folder, in `rect`: focused with the name selected
+    /// up to its extension as it starts, Return or leaving it renames, Escape doesn't.
+    fn rename_field(&mut self, ui: &mut Ui, rect: egui::Rect) {
+        let Some((path, name, starts)) = &mut self.renaming else {
+            return;
+        };
+        let id = egui::Id::NULL.with(("rename", &*path));
+        // As high as the row, its text where the row's name was, so nothing moves:
+        let font = FontId::proportional(12.5);
+        let text_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+        // In a child of its own, as the row took its room already:
+        let mut field = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        let resp = field.add(
+            egui::TextEdit::singleline(name)
+                .id(id)
+                .font(font)
+                .margin(egui::vec2(4.0, (rect.height() - text_height) / 2.0))
+                .min_size(rect.size()),
+        );
+        if std::mem::take(starts) {
+            resp.request_focus();
+            let stem = Path::new(name.as_str())
+                .file_stem()
+                .filter(|_| path.is_file())
+                .map_or(name.chars().count(), |stem| {
+                    stem.to_string_lossy().chars().count()
+                });
+            let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(stem),
+                )));
+            state.store(ui.ctx(), id);
+        } else if resp.lost_focus() {
+            let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            if let Some((path, name, _)) = self.renaming.take()
+                && !cancelled
+            {
+                self.rename(&path, &name);
+            }
         }
     }
 
@@ -377,6 +636,17 @@ impl Scripts {
         } else {
             widgets::paint_icon(ui, icon, icon_rect(x + 16.0), t.icon);
         }
+        if self
+            .renaming
+            .as_ref()
+            .is_some_and(|(path, ..)| *path == entry.path)
+        {
+            self.rename_field(
+                ui,
+                egui::Rect::from_min_max(egui::pos2(x + 32.0, rect.top()), rect.max),
+            );
+            return None;
+        }
         ui.painter().text(
             egui::pos2(x + 36.0, rect.center().y),
             Align2::LEFT_CENTER,
@@ -396,13 +666,24 @@ impl Scripts {
                 &entry.name,
             )
         });
-        // The folders' menu manages them:
-        if depth == 0 {
-            resp.context_menu(|ui| {
-                if ui.button("Manage Script Folders…").clicked() {
-                    action = Some(Action::ManageFolders);
-                }
-            });
+        if resp.secondary_clicked() {
+            action = Some(Action::Menu);
+        }
+        // A click on the name of the row that's selected already renames it, once it's no double
+        // click, as in the Finder:
+        let now = ui.input(|input| input.time);
+        if resp.double_clicked() {
+            self.rename_click = None;
+        } else if resp.clicked()
+            && self.selected.as_deref() == Some(&entry.path)
+            && resp
+                .interact_pointer_pos()
+                .is_some_and(|pointer| pointer.x >= x + 32.0)
+            && self.can_change(&entry.path)
+        {
+            // The system's, as the Finder waits for it:
+            let interval = objc2_app_kit::NSEvent::doubleClickInterval();
+            self.rename_click = Some((entry.path.clone(), now + interval));
         }
         if action.is_none() {
             if resp.double_clicked() {
@@ -551,6 +832,13 @@ pub fn open_url(url: &str) {
     if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
         NSWorkspace::sharedWorkspace().openURL(&url);
     }
+}
+
+/// Moves `path` to the Trash, where the Finder can put it back; whether it did.
+fn trash(path: &Path) -> bool {
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url(path), None)
+        .is_ok()
 }
 
 /// Shows `path` selected in its folder, in the Finder.

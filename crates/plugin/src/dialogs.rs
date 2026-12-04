@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use egui::{Align2, FontId, Sense, Ui, vec2};
+use egui::{Align2, Sense, Ui, vec2};
 
 use crate::folders::{self, ScriptFolder};
 use crate::palette_window::PaletteWindow;
@@ -22,7 +22,8 @@ const LOGO: &[u8] = include_bytes!("../../../resources/paper-js.png");
 
 /// Width of a folder's name field, and of its path.
 const NAME_W: f32 = 140.0;
-const CHOOSE_W: f32 = 76.0;
+/// What "Choose…" takes, as `widgets::dialog_button()` sizes it.
+const CHOOSE_W: f32 = 92.0;
 const ICON_W: f32 = 22.0;
 
 struct Dialogs {
@@ -82,7 +83,7 @@ pub fn show_folders() {
         let rows = dialogs.draft.borrow().len() as f64;
         window.fit(
             560.0,
-            110.0 + rows * 30.0,
+            105.0 + rows * 29.0,
             Tokens::read(&dialogs.suites).dark,
         );
         window.show();
@@ -142,12 +143,6 @@ fn manage(
 ) {
     let t = Tokens::get(ui.ctx());
     egui::Frame::NONE.inner_margin(16.0).show(ui, |ui| {
-        ui.label(
-            egui::RichText::new("Script Folders")
-                .size(15.0)
-                .color(t.text_strong),
-        );
-        ui.add_space(10.0);
         let mut list = draft.borrow_mut();
         let count = list.len();
         // What a row's buttons ask for, done after the list is drawn.
@@ -177,7 +172,8 @@ fn manage(
                 let path_w = ui.available_width() - CHOOSE_W - 3.0 * ICON_W - 4.0 * spacing;
                 // A long path shows its end, where its folder's name is; all of it on hover.
                 let path = folder.path.to_string_lossy().into_owned();
-                let font = FontId::proportional(12.0);
+                // In the dialog's one size, as Illustrator's dialogs have:
+                let font = egui::TextStyle::Body.resolve(ui.style());
                 let mut shown = path.clone();
                 while shown.chars().count() > 1
                     && ui
@@ -201,7 +197,7 @@ fn manage(
                 // The Examples' can't change; shown, so the rows line up.
                 if ui
                     .add_enabled_ui(!folder.is_examples, |ui| {
-                        ui.add_sized(vec2(CHOOSE_W, 21.0), egui::Button::new("Choose…"))
+                        widgets::dialog_button(ui, "Choose…", false)
                     })
                     .inner
                     .clicked()
@@ -244,7 +240,7 @@ fn manage(
             });
         }
         ui.add_space(6.0);
-        if ui.button("Add Folder…").clicked() {
+        if widgets::dialog_button(ui, "Add Folder…", false).clicked() {
             action = Some(Row::Add);
         }
         match action {
@@ -271,12 +267,12 @@ fn manage(
         }
         ui.add_space(12.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("OK").clicked() {
+            if widgets::dialog_button(ui, "OK", true).clicked() {
                 *folders.borrow_mut() = list.clone();
                 folders::save(suites, &list);
                 hide(Kind::Folders);
             }
-            if ui.button("Cancel").clicked() {
+            if widgets::dialog_button(ui, "Cancel", false).clicked() {
                 hide(Kind::Folders);
             }
         });
@@ -328,7 +324,7 @@ fn about(ui: &mut Ui) {
             });
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
-            if ui.button("Close").clicked() {
+            if widgets::dialog_button(ui, "Close", true).clicked() {
                 hide(Kind::About);
             }
         });
