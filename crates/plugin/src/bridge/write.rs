@@ -1006,8 +1006,11 @@ pub(super) fn color(suites: &Suites, json: &Json) -> Option<sdk::AIColor> {
     if values.first().and_then(Json::as_str) == Some("Color") {
         values = &values[1..];
     }
+    // Paper.js leaves out the type of grays and RGB colours, which their lengths tell, with or
+    // without alpha:
     let (kind, components) = match values.first()? {
         Json::String(kind) => (kind.as_str(), &values[1..]),
+        _ if values.len() <= 2 => ("gray", values),
         _ => ("rgb", values),
     };
     match kind {
