@@ -523,7 +523,10 @@ fn get_children(
 }
 
 /// `columns` as the object Paper.js reads records from.
-fn columns_object(call: &mut dyn Call<Handle>, columns: &read::Columns) -> Result<Handle, Error> {
+pub(super) fn columns_object(
+    call: &mut dyn Call<Handle>,
+    columns: &read::Columns,
+) -> Result<Handle, Error> {
     let result = call.new_object()?;
     let keys = call.new_float64_array(&columns.keys)?;
     let types = call.new_uint8_array(&columns.types)?;

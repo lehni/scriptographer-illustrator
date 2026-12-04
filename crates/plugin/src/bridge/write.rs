@@ -431,6 +431,7 @@ fn update(
                     .map_err(|error| sdk_error(error, "moving a symbol"))
             })??;
         }
+        "HostItem" if flags & change::MATRIX != 0 => write_host_item(call, item, art)?,
         "PointText" | "AreaText" | "PathText" => write_text(
             call,
             item,
@@ -1183,6 +1184,68 @@ pub fn gradient_color(
         hiliteLength: hilite_length,
     };
     Some(ai_color)
+}
+
+/// Moves Illustrator's art of the host item `item`, an object Paper.js has no class for, by its
+/// matrix, then has the project read the item again: its matrix is the identity again, as items
+/// that apply their matrix have, so the next move starts from here.
+fn write_host_item(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    art: sdk::AIArtHandle,
+) -> Result<(), Error> {
+    let values = handle(call.get(item, "matrix")?, "matrix")?;
+    let values = handle(call.get(&values, "values")?, "values")?;
+    let matrix = numbers(call, &values, ["0", "1", "2", "3", "4", "5"])?;
+    if matrix == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+        return Ok(());
+    }
+    let columns = with_bridge(call, |bridge| {
+        let suites = bridge.suites;
+        // Illustrator's y axis points up, Paper.js's down:
+        let [a, b, c, d, tx, ty] = matrix;
+        transform(&suites, art, [a, -b, -c, d, tx, -ty])
+            .map_err(|error| sdk_error(error, "moving art"))?;
+        let keys = bridge
+            .current_keys()
+            .ok_or_else(|| Error::Script("no document".into()))?;
+        let mut columns = super::read::columns(&suites, keys, &[art])
+            .map_err(|error| sdk_error(error, "reading moved art"))?;
+        for flags in &mut columns.flags {
+            *flags |= super::read::CONTENT_CHANGED;
+        }
+        Ok::<_, Error>(columns)
+    })??;
+    let project = handle(call.get(item, "project")?, "project")?;
+    let columns = super::columns_object(call, &columns)?;
+    method(call, &project, "invalidate", &[Value::Js(columns)])?;
+    Ok(())
+}
+
+/// Transforms `art` by `matrix`, in Illustrator's coordinates, with its paint.
+pub(super) fn transform(
+    suites: &Suites,
+    art: sdk::AIArtHandle,
+    matrix: [f64; 6],
+) -> Result<(), sdk::ASErr> {
+    let transform = crate::suites::OptionalSuite::<sdk::AITransformArtSuite>::acquire(
+        suites.basic,
+        sdk::kAITransformArtSuite,
+        sdk::kAITransformArtSuiteVersion,
+    )
+    .ok_or(crate::suites::MISSING)?;
+    let transform = transform.suite;
+    let [a, b, c, d, tx, ty] = matrix;
+    let mut matrix = sdk::AIRealMatrix { a, b, c, d, tx, ty };
+    let options = sdk::AITransformArtOptions_kTransformObjects
+        | sdk::AITransformArtOptions_kTransformChildren
+        | sdk::AITransformArtOptions_kTransformEntireArtStyle;
+    check(call!(transform.TransformArt(
+        art,
+        &mut matrix,
+        1.0,
+        options as i32
+    )))
 }
 
 /// Writes whether `item` is visible, locked and selected, a guide and a clipping mask, and its

@@ -205,30 +205,7 @@ fn origin(suites: &Suites) -> (f64, f64) {
 
 /// Mirrors `art` vertically, with its paint.
 fn mirror(suites: &Suites, art: sdk::AIArtHandle) -> Result<(), sdk::ASErr> {
-    let transform = OptionalSuite::<sdk::AITransformArtSuite>::acquire(
-        suites.basic,
-        sdk::kAITransformArtSuite,
-        sdk::kAITransformArtSuiteVersion,
-    )
-    .ok_or(crate::suites::MISSING)?;
-    let transform = transform.suite;
-    let mut mirror = sdk::AIRealMatrix {
-        a: 1.0,
-        b: 0.0,
-        c: 0.0,
-        d: -1.0,
-        tx: 0.0,
-        ty: 0.0,
-    };
-    let options = sdk::AITransformArtOptions_kTransformObjects
-        | sdk::AITransformArtOptions_kTransformChildren
-        | sdk::AITransformArtOptions_kTransformEntireArtStyle;
-    check(call!(transform.TransformArt(
-        art,
-        &mut mirror,
-        1.0,
-        options as i32
-    )))
+    super::write::transform(suites, art, [1.0, 0.0, 0.0, -1.0, 0.0, 0.0])
 }
 
 /// Whether `art` is a path without fill and stroke.
