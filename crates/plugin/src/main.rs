@@ -208,6 +208,15 @@ fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sd
         if let Some(event) = event {
             tool_event(event);
         }
+        // Illustrator's timer waits while a tool drags; the scripts' timers run on meanwhile, for
+        // `tool.eventInterval` among others:
+        if selector == sdk::kSelectorAIToolMouseDown {
+            drag_timer::start();
+        } else if selector == sdk::kSelectorAIToolMouseUp
+            || selector == sdk::kSelectorAIDeselectTool
+        {
+            drag_timer::stop();
+        }
     }
     if caller == sdk::kCallerAIAnnotation && selector == sdk::kSelectorAIDrawAnnotation {
         // SAFETY: annotation messages come with an annotator message.
@@ -734,6 +743,61 @@ fn key_event(key: keys::Key) -> bool {
     drop((console, context));
     after_console();
     prevented
+}
+
+/// The scripts' timers while a tool drags, when Illustrator's own timer doesn't run: a system
+/// timer that also runs as AppKit tracks the mouse.
+mod drag_timer {
+    use std::cell::RefCell;
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
+
+    thread_local! {
+        static TIMER: RefCell<Option<Retained<NSTimer>>> = const { RefCell::new(None) };
+    }
+
+    pub fn start() {
+        TIMER.with_borrow_mut(|timer| {
+            if timer.is_some() {
+                return;
+            }
+            let block =
+                RcBlock::new(|_: NonNull<NSTimer>| crate::guarded("the scripts' timers", tick));
+            // SAFETY: the block only runs the scripts' timers; `stop()` invalidates the timer.
+            let new =
+                unsafe { NSTimer::timerWithTimeInterval_repeats_block(1.0 / 60.0, true, &block) };
+            // SAFETY: a timer and Foundation's constant mode, on the main thread's run loop.
+            unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&new, NSRunLoopCommonModes) };
+            *timer = Some(new);
+        });
+    }
+
+    pub fn stop() {
+        if let Some(timer) = TIMER.with_borrow_mut(Option::take) {
+            timer.invalidate();
+        }
+    }
+
+    /// Runs the timers that are due, in Illustrator's context, as the tool's messages do.
+    fn tick() {
+        let console = crate::PLUGIN
+            .with_borrow(|state| state.as_ref().and_then(|plugin| plugin.console.clone()));
+        let ran = console.is_some_and(|console| {
+            console.try_borrow_mut().is_ok_and(|mut console| {
+                let context = console.context();
+                let lines = console.line_count();
+                console.run_timers();
+                drop(context);
+                console.line_count() != lines || console.has_palettes_to_show()
+            })
+        });
+        if ran {
+            crate::after_console();
+        }
+    }
 }
 
 /// Sends a tool message to the console's script, then shows what it printed.

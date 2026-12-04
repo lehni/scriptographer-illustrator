@@ -169,7 +169,7 @@ pub fn stepper_field(ui: &mut Ui, width: f32, drag: egui::DragValue<'_>) -> (boo
     const ARROWS: f32 = 18.0;
     let t = Tokens::get(ui.ctx());
     let height = ui.spacing().interact_size.y;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let (rect, field) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     ui.painter().rect(
         rect,
         2.0,
@@ -196,7 +196,7 @@ pub fn stepper_field(ui: &mut Ui, width: f32, drag: egui::DragValue<'_>) -> (boo
             "chevron-down",
         ),
     ] {
-        let resp = ui.interact(half, ui.scope_id().with(("stepper", up)), Sense::click());
+        let resp = ui.interact(half, field.id.with(("stepper", up)), Sense::click());
         let tint = if resp.hovered() { t.text } else { t.icon };
         paint_icon(
             ui,
