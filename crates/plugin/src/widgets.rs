@@ -12,7 +12,9 @@ use crate::theme::Tokens;
 /// The bottom bars' buttons, side by side, with icons about as high as the text, as Illustrator's
 /// panels have.
 pub const BUTTON: Vec2 = vec2(26.0, 20.0);
-const ICON: f32 = 11.0;
+/// Lucide's icons leave a twelfth of their box free around them: this draws them about as large as
+/// Illustrator's.
+const ICON: f32 = 14.0;
 /// The room under the bar for Illustrator's resize handle at the panel's bottom edge.
 const BELOW: f32 = 2.0;
 /// The room the bar leaves on the right for the panel's resize grip.
@@ -159,4 +161,112 @@ pub fn frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         add(ui)
     })
     .inner
+}
+
+/// A number field with stacked arrows in a cell at its start, as Illustrator's: `drag` shows the
+/// number after them. Whether it changed, and whether an arrow stepped it up or down.
+pub fn stepper_field(ui: &mut Ui, width: f32, drag: egui::DragValue<'_>) -> (bool, Option<bool>) {
+    const ARROWS: f32 = 18.0;
+    let t = Tokens::get(ui.ctx());
+    let height = ui.spacing().interact_size.y;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    ui.painter().rect(
+        rect,
+        2.0,
+        t.input,
+        egui::Stroke::new(1.0, t.divider),
+        egui::StrokeKind::Inside,
+    );
+    let arrows = Rect::from_min_size(rect.min, vec2(ARROWS, height));
+    ui.painter().vline(
+        arrows.right(),
+        rect.y_range(),
+        egui::Stroke::new(1.0, t.divider),
+    );
+    let mut stepped = None;
+    for (up, half, icon) in [
+        (
+            true,
+            Rect::from_min_max(arrows.min, arrows.right_center()),
+            "chevron-up",
+        ),
+        (
+            false,
+            Rect::from_min_max(arrows.left_center(), arrows.max),
+            "chevron-down",
+        ),
+    ] {
+        let resp = ui.interact(half, ui.scope_id().with(("stepper", up)), Sense::click());
+        let tint = if resp.hovered() { t.text } else { t.icon };
+        paint_icon(
+            ui,
+            icon,
+            Rect::from_center_size(half.center(), Vec2::splat(9.0)),
+            tint,
+        );
+        if resp.clicked() {
+            stepped = Some(up);
+        }
+    }
+    // The number, without a frame of its own:
+    let number = Rect::from_min_max(
+        rect.min + vec2(ARROWS + 1.0, 1.0),
+        rect.max - vec2(1.0, 1.0),
+    );
+    let changed = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(number), |ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            for widget in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+            ] {
+                widget.weak_bg_fill = Color32::TRANSPARENT;
+                widget.bg_stroke = egui::Stroke::NONE;
+            }
+            ui.add_sized(number.size(), drag).changed()
+        })
+        .inner;
+    (changed, stepped)
+}
+
+/// A check box as Illustrator's: a 12 point square with small corners, filled with its tick cut out
+/// when it's on, its outline when it's off. Clicking it toggles `on`.
+pub fn checkbox(ui: &mut Ui, on: &mut bool) -> Response {
+    const SIZE: f32 = 12.0;
+    let t = Tokens::get(ui.ctx());
+    let height = ui.spacing().interact_size.y;
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(SIZE, height), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let color = if ui.is_enabled() {
+        t.check
+    } else {
+        t.icon_disabled
+    };
+    let square = Rect::from_center_size(rect.center(), Vec2::splat(SIZE));
+    let painter = ui.painter();
+    if *on {
+        painter.rect_filled(square, 2.0, color);
+        let tick = [
+            square.lerp_inside(vec2(0.25, 0.52)),
+            square.lerp_inside(vec2(0.43, 0.7)),
+            square.lerp_inside(vec2(0.76, 0.3)),
+        ];
+        painter.add(egui::Shape::line(
+            tick.to_vec(),
+            egui::Stroke::new(1.6, t.panel),
+        ));
+    } else {
+        painter.rect_stroke(
+            square,
+            2.0,
+            egui::Stroke::new(1.0, color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, ""));
+    resp
 }

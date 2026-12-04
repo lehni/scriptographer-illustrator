@@ -19,6 +19,7 @@ pub struct Tokens {
     pub icon: Color32,
     pub icon_disabled: Color32,
     pub edge: Color32,
+    pub check: Color32,
     pub tooltip: Color32,
     pub tooltip_text: Color32,
     pub hover: Color32,
@@ -96,6 +97,8 @@ impl Tokens {
             icon_disabled: mix(text, panel, 0.83),
             // The border of a hovered button:
             edge: mix(text, panel, 0.81),
+            // Check boxes, as light as Illustrator's in the dark themes, as dark in the light ones:
+            check: mix(panel, text, if dark { 0.67 } else { 0.83 }),
             // Illustrator's tooltips are light grey with dark text:
             tooltip: Color32::from_gray(0xc7),
             tooltip_text: Color32::from_gray(0x59),

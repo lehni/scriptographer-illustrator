@@ -384,29 +384,20 @@ fn field(
             let decimals = c["fractionDigits"].as_u64().unwrap_or(3) as usize;
             let step = c["increment"].as_f64().unwrap_or(1.0);
             let suffix = suffix(c["units"].as_str().unwrap_or_default());
-            let steppers = c["steppers"].as_bool() == Some(true);
-            let stepper = if steppers {
-                2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.x)
-            } else {
-                0.0
-            };
             let drag = egui::DragValue::new(&mut v)
                 .range(lo..=hi)
                 .max_decimals(decimals)
                 .speed(step)
                 .suffix(suffix);
-            let mut changed = ui
-                .add_sized([width - stepper, ui.spacing().interact_size.y], drag)
-                .changed();
-            if steppers {
-                if ui.small_button("−").clicked() {
-                    v = (v - step).clamp(lo, hi);
-                    changed = true;
-                }
-                if ui.small_button("+").clicked() {
-                    v = (v + step).clamp(lo, hi);
-                    changed = true;
-                }
+            let (mut changed, stepped) = if c["steppers"].as_bool() == Some(true) {
+                crate::widgets::stepper_field(ui, width, drag)
+            } else {
+                let height = ui.spacing().interact_size.y;
+                (ui.add_sized([width, height], drag).changed(), None)
+            };
+            if let Some(up) = stepped {
+                v = (v + if up { step } else { -step }).clamp(lo, hi);
+                changed = true;
             }
             changed.then(|| json!(v)).and_then(send)
         }
@@ -426,25 +417,19 @@ fn field(
         }
         "boolean" | "checkbox" => {
             let mut on = value.as_bool().unwrap_or(false);
-            ui.checkbox(&mut on, "")
+            crate::widgets::checkbox(ui, &mut on)
                 .changed()
                 .then(|| json!(on))
                 .and_then(send)
         }
         "list" => {
             let options = c["options"].as_array().cloned().unwrap_or_default();
-            let mut picked = None;
-            egui::ComboBox::from_id_salt(("palette-list", name))
-                .selected_text(text(value))
-                .width(width)
-                .show_ui(ui, |ui| {
-                    for option in &options {
-                        if ui.selectable_label(option == value, text(option)).clicked() {
-                            picked = Some(option.clone());
-                        }
-                    }
-                });
-            picked.and_then(send)
+            let texts: Vec<String> = options.iter().map(text).collect();
+            let selected = options.iter().position(|option| option == value);
+            let id = ui.scope_id().with(("palette-list", name));
+            crate::dropdown::show(ui, id, &texts, selected, width)
+                .and_then(|index| options.get(index).cloned())
+                .and_then(send)
         }
         "color" => {
             let mut rgb = parse_hex(value.as_str().unwrap_or("#000000"));

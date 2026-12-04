@@ -9,7 +9,7 @@ use std::cell::RefCell;
 
 use objc2::{MainThreadMarker, MainThreadOnly as _, rc::Retained};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSCursor, NSFont, NSPanel, NSTextField, NSView, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSFont, NSPanel, NSTextField, NSView, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
@@ -22,6 +22,10 @@ struct Request {
     text: String,
     at: egui::Pos2,
 }
+
+/// The bottom right of the arrow cursor's shape, from its tip. The cursor's image leaves room
+/// around it, so its size doesn't tell.
+const ARROW: egui::Vec2 = egui::vec2(11.0, 17.0);
 
 fn requested() -> egui::Id {
     egui::Id::NULL.with("tooltip-requested")
@@ -88,15 +92,12 @@ pub fn show(ctx: &egui::Context, view: &NSView) {
         panel.setBackgroundColor(Some(&color(t.tooltip)));
         label.sizeToFit();
         let size = label.frame().size;
-        let padding = NSSize::new(6.0, 3.0);
+        let padding = NSSize::new(6.0, 1.5);
         label.setFrameOrigin(NSPoint::new(padding.width, padding.height));
-        // At the bottom right of the cursor's image, which its hotspot is in:
-        let cursor = NSCursor::currentCursor();
-        let image = cursor.image().size();
-        let hotspot = cursor.hotSpot();
+        // At the bottom right of the arrow cursor, as Illustrator's own tooltips are:
         let point = NSPoint::new(
-            f64::from(request.at.x) + image.width - hotspot.x,
-            f64::from(request.at.y) + image.height - hotspot.y,
+            f64::from(request.at.x + ARROW.x),
+            f64::from(request.at.y + ARROW.y),
         );
         let point = window.convertPointToScreen(view.convertPoint_toView(point, None));
         panel.setFrame_display(

@@ -486,6 +486,7 @@ impl EguiView {
         }
         let mut output = context.run_ui(input, |root| ui(root));
         crate::tooltip::show(context, self);
+        let context = context.clone();
         for command in &output.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
                 copy(text);
@@ -511,6 +512,8 @@ impl EguiView {
             .get(&egui::ViewportId::ROOT)
             .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
         drop(state);
+        // Once the frame is done, as the menu waits for the user, and its choice repaints:
+        crate::dropdown::pop(&context, self);
         if delay < Duration::from_secs(1) {
             self.request_repaint(delay.as_secs_f64());
         }

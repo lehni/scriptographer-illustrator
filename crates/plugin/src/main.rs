@@ -7,6 +7,7 @@ mod bridge;
 mod console;
 mod control;
 mod dialogs;
+mod dropdown;
 mod effects;
 mod egui_view;
 mod folders;
