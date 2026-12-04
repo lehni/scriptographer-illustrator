@@ -22,8 +22,7 @@ const LOGO: &[u8] = include_bytes!("../../../resources/paper-js.png");
 
 /// Width of a folder's name field, and of its path.
 const NAME_W: f32 = 140.0;
-/// What "Choose…" takes, as `widgets::dialog_button()` sizes it.
-const CHOOSE_W: f32 = 92.0;
+const CHOOSE_W: f32 = 76.0;
 const ICON_W: f32 = 22.0;
 
 struct Dialogs {
@@ -83,7 +82,7 @@ pub fn show_folders() {
         let rows = dialogs.draft.borrow().len() as f64;
         window.fit(
             560.0,
-            105.0 + rows * 29.0,
+            100.0 + rows * 26.0,
             Tokens::read(&dialogs.suites).dark,
         );
         window.show();
@@ -197,7 +196,7 @@ fn manage(
                 // The Examples' can't change; shown, so the rows line up.
                 if ui
                     .add_enabled_ui(!folder.is_examples, |ui| {
-                        widgets::dialog_button(ui, "Choose…", false)
+                        ui.add_sized(vec2(CHOOSE_W, 20.0), egui::Button::new("Choose…"))
                     })
                     .inner
                     .clicked()
@@ -240,7 +239,7 @@ fn manage(
             });
         }
         ui.add_space(6.0);
-        if widgets::dialog_button(ui, "Add Folder…", false).clicked() {
+        if ui.button("Add Folder…").clicked() {
             action = Some(Row::Add);
         }
         match action {

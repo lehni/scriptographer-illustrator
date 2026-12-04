@@ -153,8 +153,8 @@ impl Tokens {
         visuals.widgets.noninteractive.bg_stroke.color = self.divider;
         visuals.widgets.inactive.weak_bg_fill = self.tool_active;
         visuals.widgets.hovered.weak_bg_fill = self.hover;
-        // Illustrator's buttons: no fill, a thin border, small corners, 21 points high:
-        let corners = egui::CornerRadius::same(2);
+        // Illustrator's buttons: no fill, a thin border, nearly square corners, 20 points high:
+        let corners = egui::CornerRadius::same(1);
         for (widget, fill) in [
             (&mut visuals.widgets.inactive, self.panel),
             (&mut visuals.widgets.hovered, self.hover),
@@ -169,7 +169,7 @@ impl Tokens {
         ctx.all_styles_mut(|style| {
             // Tooltips and the rest show and go at once, as Illustrator's:
             style.animation_time = 0.0;
-            style.spacing.interact_size.y = 21.0;
+            style.spacing.interact_size.y = 20.0;
         });
         ctx.data_mut(|data| data.insert_temp(egui::Id::NULL, self));
     }
