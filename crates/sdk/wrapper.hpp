@@ -39,6 +39,8 @@
 #include "AIHardSoft.h"
 #include "AISymbol.h"
 #include "AIRaster.h"
+#include "AIPlaced.h"
+#include "AIFilePath.h"
 #include "AIAnnotator.h"
 #include "AIAnnotatorDrawer.h"
 #include "AIDrawArt.h"

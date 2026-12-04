@@ -130,6 +130,11 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
             super::shape::new(&bridge.suites, &shape, matrix, order, prep)
                 .map_err(|error| sdk_error(error, "making a shape"))
         })??
+    } else if let ("Raster", Value::String(url)) = (class.as_str(), call.get(item, "linked")?) {
+        with_bridge(call, |bridge| {
+            super::placed::place(&bridge.suites, &url, order, prep)
+                .map_err(|error| sdk_error(error, "placing a linked image"))
+        })??
     } else if class == "SymbolItem" {
         let (key, matrix) = instance(call, item)?;
         with_bridge(call, |bridge| {

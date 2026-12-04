@@ -5,6 +5,7 @@
 mod alpha;
 mod keys;
 pub mod pattern;
+mod placed;
 pub mod raster;
 pub mod read;
 mod shape;
@@ -69,11 +70,12 @@ pub fn install(
     effects: Rc<RefCell<crate::effects::Registry>>,
     script: u64,
 ) -> Result<(), Error> {
-    let functions: [(&str, scriptographer_runtime::HostFunction<Handle>); 8] = [
+    let functions: [(&str, scriptographer_runtime::HostFunction<Handle>); 9] = [
         ("getChildren", get_children),
         ("getContent", get_content),
         ("getStory", get_story),
         ("getImage", get_image),
+        ("embed", embed),
         ("getBounds", get_bounds),
         ("getAncestorKeys", get_ancestor_keys),
         ("getDefinition", get_definition),
@@ -582,6 +584,19 @@ fn get_content(
     })?
     .map_err(sdk_error("getContent"))?;
     Ok(Value::String(json.to_string()))
+}
+
+/// `host.embed(key)`: embeds the placed image `key` in the document, as Illustrator's Embed does,
+/// for Paper.js's `Raster#embed()`. The embedded art keeps the key.
+fn embed(
+    call: &mut dyn Call<Handle>,
+    this: &Value<Handle>,
+    args: &[Value<Handle>],
+) -> Result<Value<Handle>, Error> {
+    let art =
+        art_arg(call, this, args, "embed")?.ok_or_else(|| Error::Script("embed: no key".into()))?;
+    with_bridge(call, |bridge| placed::embed(&bridge.suites, art))?.map_err(sdk_error("embed"))?;
+    Ok(Value::Undefined)
 }
 
 /// `host.getImage(key)`: the pixels of the raster art `key`, in a new canvas of its size, which

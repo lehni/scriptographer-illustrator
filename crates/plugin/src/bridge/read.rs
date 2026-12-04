@@ -134,6 +134,7 @@ pub fn kind(suites: &Suites, art: sdk::AIArtHandle) -> Result<u8, sdk::ASErr> {
         sdk::AIArtType_kTextFrameArt => super::text::kind(suites, art).unwrap_or(HOST_ITEM),
         sdk::AIArtType_kSymbolArt => SYMBOL_ITEM,
         sdk::AIArtType_kRasterArt => RASTER,
+        sdk::AIArtType_kPlacedArt if super::placed::is_image(suites, art) => RASTER,
         _ => HOST_ITEM,
     })
 }

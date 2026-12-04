@@ -1,6 +1,7 @@
 //! Raster art as Paper.js's `Raster`: its pixels, which Paper.js asks for once a script reads or
 //! draws on them (`getImage()`), and its matrix, from the image's centre as Paper.js's rasters
-//! have it. Pixels go both ways as straight RGBA, whatever colour space the art has.
+//! have it. Pixels go both ways as straight RGBA, whatever colour space the art has. Placed images
+//! read as linked rasters, see `placed`.
 
 use illustrator_sdk as sdk;
 use serde_json::{Map, Value as Json, json};
@@ -19,6 +20,9 @@ fn suite(suites: &Suites) -> Result<OptionalSuite<sdk::AIRasterSuite>, sdk::ASEr
 
 /// The raster art `art` as Paper.js JSON's properties: its matrix and its size.
 pub fn properties(suites: &Suites, art: sdk::AIArtHandle) -> Result<Map<String, Json>, sdk::ASErr> {
+    if is_placed(suites, art) {
+        return super::placed::properties(suites, art);
+    }
     let (info, matrix) = info(suites, art)?;
     let (width, height) = (info.bounds.right, info.bounds.bottom);
     let mut props = Map::new();
@@ -30,6 +34,9 @@ pub fn properties(suites: &Suites, art: sdk::AIArtHandle) -> Result<Map<String, 
 
 /// The pixels of the raster art `art`: its width, its height, and straight RGBA.
 pub fn pixels(suites: &Suites, art: sdk::AIArtHandle) -> Result<(u32, u32, Vec<u8>), sdk::ASErr> {
+    if is_placed(suites, art) {
+        return super::placed::pixels(suites, art);
+    }
     let (info, _) = info(suites, art)?;
     let (width, height) = (info.bounds.right.max(0), info.bounds.bottom.max(0));
     let has_alpha = sdk::ai_RasterColorSpace_kColorSpaceHasAlpha as i32;
@@ -101,6 +108,10 @@ pub fn write(
     rgba: Option<&[u8]>,
     matrix: [f64; 6],
 ) -> Result<(), sdk::ASErr> {
+    // A placed image's pixels are its file's, which Paper.js doesn't change while linked:
+    if is_placed(suites, art) {
+        return super::placed::write_matrix(suites, art, matrix);
+    }
     let raster = suite(suites)?;
     let raster_suite = raster.suite;
     let (width, height) = (width as i32, height as i32);
@@ -147,6 +158,14 @@ pub fn write(
     check(call!(raster_suite.SetRasterMatrix(art, &mut m)))
 }
 
+/// Whether `art` is placed art, not raster art.
+fn is_placed(suites: &Suites, art: sdk::AIArtHandle) -> bool {
+    let art_suite = suites.art;
+    let mut kind = 0;
+    check(call!(art_suite.GetArtType(art, &mut kind))).is_ok()
+        && i32::from(kind) == sdk::AIArtType_kPlacedArt
+}
+
 fn info(
     suites: &Suites,
     art: sdk::AIArtHandle,
@@ -163,14 +182,14 @@ fn info(
 /// Paper.js's matrix of a raster of Illustrator's `matrix`. Illustrator's takes an image pixel
 /// `(x, y)`, y down from its top left, as `(x, -y)` to the artwork, whose y is up; Paper.js's
 /// takes it from the image's centre to its own coordinates, whose y is down.
-fn paper_matrix(m: sdk::AIRealMatrix, width: i32, height: i32) -> [f64; 6] {
+pub(super) fn paper_matrix(m: sdk::AIRealMatrix, width: i32, height: i32) -> [f64; 6] {
     let (w, h) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
     let [a, b, c, d] = [m.a, -m.b, -m.c, m.d];
     [a, b, c, d, m.tx + a * w + c * h, -m.ty + b * w + d * h]
 }
 
 /// Illustrator's matrix of a raster of Paper.js's `matrix`, as `paper_matrix` undoes it.
-fn raster_matrix([a, b, c, d, tx, ty]: [f64; 6], width: i32, height: i32) -> [f64; 6] {
+pub(super) fn raster_matrix([a, b, c, d, tx, ty]: [f64; 6], width: i32, height: i32) -> [f64; 6] {
     let (w, h) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
     [a, -b, -c, d, tx - a * w - c * h, -ty + b * w + d * h]
 }
