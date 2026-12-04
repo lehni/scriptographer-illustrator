@@ -22,7 +22,8 @@ const LOGO: &[u8] = include_bytes!("../../../resources/paper-js.png");
 
 /// Width of a folder's name field, and of its path.
 const NAME_W: f32 = 140.0;
-const PATH_W: f32 = 220.0;
+const CHOOSE_W: f32 = 76.0;
+const ICON_W: f32 = 22.0;
 
 struct Dialogs {
     suites: Suites,
@@ -80,7 +81,7 @@ pub fn show_folders() {
         };
         let rows = dialogs.draft.borrow().len() as f64;
         window.fit(
-            700.0,
+            560.0,
             110.0 + rows * 30.0,
             Tokens::read(&dialogs.suites).dark,
         );
@@ -154,24 +155,26 @@ fn manage(
         for (i, folder) in list.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 let icon = if folder.visible { "eye" } else { "eye-off" };
-                if widgets::icon_button(ui, icon, "Show in Panel", true, 22.0).clicked() {
+                if widgets::icon_button(ui, icon, "Show in Panel", true, egui::Vec2::splat(ICON_W))
+                    .clicked()
+                {
                     folder.visible = !folder.visible;
                 }
+                // The Examples' name can't change, but lines up with the others:
                 if folder.is_examples {
-                    let (rect, _) = ui.allocate_exact_size(vec2(NAME_W, 22.0), Sense::hover());
-                    ui.painter().text(
-                        rect.left_center() + vec2(4.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        &folder.name,
-                        FontId::proportional(12.5),
-                        t.text_strong,
+                    ui.add_sized(
+                        vec2(NAME_W, 21.0),
+                        egui::TextEdit::singleline(&mut folder.name.as_str()),
                     );
                 } else {
                     ui.add_sized(
-                        vec2(NAME_W, 22.0),
+                        vec2(NAME_W, 21.0),
                         egui::TextEdit::singleline(&mut folder.name),
                     );
                 }
+                // The path takes the room the rest leaves:
+                let spacing = ui.spacing().item_spacing.x;
+                let path_w = ui.available_width() - CHOOSE_W - 3.0 * ICON_W - 4.0 * spacing;
                 // A long path shows its end, where its folder's name is; all of it on hover.
                 let path = folder.path.to_string_lossy().into_owned();
                 let font = FontId::proportional(12.0);
@@ -182,11 +185,11 @@ fn manage(
                         .layout_no_wrap(shown.clone(), font.clone(), t.text_dim)
                         .size()
                         .x
-                        > PATH_W
+                        > path_w
                 {
                     shown = format!("…{}", shown.chars().skip(2).collect::<String>());
                 }
-                let (rect, resp) = ui.allocate_exact_size(vec2(PATH_W, 22.0), Sense::hover());
+                let (rect, resp) = ui.allocate_exact_size(vec2(path_w, 22.0), Sense::hover());
                 ui.painter().text(
                     rect.left_center(),
                     Align2::LEFT_CENTER,
@@ -197,21 +200,44 @@ fn manage(
                 resp.on_hover_text(path);
                 // The Examples' can't change; shown, so the rows line up.
                 if ui
-                    .add_enabled(!folder.is_examples, egui::Button::new("Choose…"))
+                    .add_enabled_ui(!folder.is_examples, |ui| {
+                        ui.add_sized(vec2(CHOOSE_W, 21.0), egui::Button::new("Choose…"))
+                    })
+                    .inner
                     .clicked()
                 {
                     action = Some(Row::Choose(i));
                 }
-                if widgets::icon_button(ui, "chevron-up", "Move Up", i > 0, 22.0).clicked() {
+                if widgets::icon_button(
+                    ui,
+                    "chevron-up",
+                    "Move Up",
+                    i > 0,
+                    egui::Vec2::splat(ICON_W),
+                )
+                .clicked()
+                {
                     action = Some(Row::Swap(i - 1));
                 }
-                if widgets::icon_button(ui, "chevron-down", "Move Down", i + 1 < count, 22.0)
-                    .clicked()
+                if widgets::icon_button(
+                    ui,
+                    "chevron-down",
+                    "Move Down",
+                    i + 1 < count,
+                    egui::Vec2::splat(ICON_W),
+                )
+                .clicked()
                 {
                     action = Some(Row::Swap(i));
                 }
-                if widgets::icon_button(ui, "trash-2", "Remove", !folder.is_examples, 22.0)
-                    .clicked()
+                if widgets::icon_button(
+                    ui,
+                    "trash-2",
+                    "Remove",
+                    !folder.is_examples,
+                    egui::Vec2::splat(ICON_W),
+                )
+                .clicked()
                 {
                     action = Some(Row::Remove(i));
                 }

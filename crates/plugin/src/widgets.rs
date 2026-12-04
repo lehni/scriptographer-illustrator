@@ -3,18 +3,24 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use egui::{Color32, CornerRadius, ImageSource, Rect, Response, Sense, Ui, Vec2, load::Bytes, vec2};
+use egui::{
+    Color32, CornerRadius, ImageSource, Rect, Response, Sense, Ui, Vec2, load::Bytes, vec2,
+};
 
 use crate::theme::Tokens;
 
-/// The bottom bars' buttons, 3 points under the line above them and 4 above the panel's edge.
-pub const BUTTON: f32 = 24.0;
-const ABOVE: f32 = 3.5;
-const BELOW: f32 = 1.0;
+/// The bottom bars' buttons, side by side, with icons about as high as the text, as Illustrator's
+/// panels have.
+pub const BUTTON: Vec2 = vec2(26.0, 20.0);
+const ICON: f32 = 11.0;
+/// The room under the bar for Illustrator's resize handle at the panel's bottom edge.
+const BELOW: f32 = 2.0;
 /// The room the bar leaves on the right for the panel's resize grip.
-const GRIP: f32 = 14.0;
+const GRIP: f32 = 16.0;
 /// The space between the bottom bar's groups of buttons.
-pub const GAP: f32 = 8.0;
+pub const GAP: f32 = 6.0;
+/// How far a panel's frame lies inside it, at the sides and at the top.
+const INSET: egui::Vec2 = vec2(5.0, 6.0);
 
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {
@@ -77,48 +83,80 @@ pub fn paint_icon(ui: &Ui, name: &str, rect: Rect, tint: Color32) {
         .paint_at(ui, rect);
 }
 
-/// A square button of `size` with icon `icon`, called `tip`, which it shows on hover; greyed and
+/// A button of `size` with icon `icon`, called `tip`, which it shows on hover; greyed and
 /// unclickable unless `enabled`.
-pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str, enabled: bool, size: f32) -> Response {
+pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str, enabled: bool, size: Vec2) -> Response {
     let t = Tokens::get(ui.ctx());
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), sense);
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
     if enabled && resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(5), t.hover);
+        ui.painter().rect(
+            rect,
+            CornerRadius::ZERO,
+            t.hover,
+            egui::Stroke::new(1.0, t.edge),
+            egui::StrokeKind::Inside,
+        );
     }
-    let pad = (size * 0.2).round();
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(ICON.min(size.min_elem())));
     paint_icon(
         ui,
         icon,
-        rect.shrink(pad),
-        if enabled { t.icon } else { t.text_disabled },
+        icon_rect,
+        if enabled { t.icon } else { t.icon_disabled },
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
-    resp.on_hover_text(tip)
+    tooltip(resp, tip)
 }
 
-/// A panel's bottom bar: a line on top, and under it the buttons `add` adds, the bar no higher
-/// than they are, clear of Illustrator's resize grip in the panel's corner.
+/// Shows `tip` while `resp`'s widget is hovered, as Illustrator's tooltips.
+pub fn tooltip(resp: Response, tip: &str) -> Response {
+    crate::tooltip::request(&resp, tip);
+    resp
+}
+
+/// A panel's bottom bar: the buttons `add` adds, under the panel's frame, the bar no higher than
+/// they are, clear of Illustrator's resize grip in the panel's corner.
 pub fn bottom_bar(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    let t = Tokens::get(ui.ctx());
-    let (bar, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), ABOVE + BUTTON + BELOW),
-        Sense::hover(),
+    let (bar, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), BUTTON.y + BELOW), Sense::hover());
+    let buttons = Rect::from_min_size(
+        bar.min + vec2(INSET.x, 0.0),
+        vec2(bar.width() - INSET.x - GRIP, BUTTON.y),
     );
-    ui.painter().line_segment(
-        [bar.left_top(), bar.right_top()],
-        egui::Stroke::new(1.0, t.divider),
-    );
-    let buttons = Rect::from_min_size(bar.min + vec2(0.0, ABOVE), vec2(bar.width() - GRIP, BUTTON));
     let mut row = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(buttons)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    row.spacing_mut().item_spacing.x = 0.0;
     add(&mut row);
+}
+
+/// A panel's frame, as Illustrator's panels have around their lists: inset from the panel's sides
+/// and top, with a thin border, and `add`'s content inside it, filling it.
+pub fn frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let t = Tokens::get(ui.ctx());
+    let space = ui.available_rect_before_wrap();
+    let frame = Rect::from_min_max(space.min + INSET, space.max - vec2(INSET.x, 0.0));
+    ui.painter().rect_stroke(
+        frame,
+        0.0,
+        egui::Stroke::new(1.0, t.divider),
+        egui::StrokeKind::Inside,
+    );
+    let inside = frame.shrink(1.0);
+    let builder = egui::UiBuilder::new()
+        .max_rect(inside)
+        .layout(egui::Layout::top_down(egui::Align::Min));
+    ui.scope_builder(builder, |ui| {
+        ui.set_clip_rect(inside);
+        ui.set_min_size(inside.size());
+        add(ui)
+    })
+    .inner
 }

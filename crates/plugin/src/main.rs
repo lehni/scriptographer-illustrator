@@ -21,6 +21,7 @@ mod scripts;
 mod suites;
 mod theme;
 mod tool;
+mod tooltip;
 mod unicode;
 mod widgets;
 

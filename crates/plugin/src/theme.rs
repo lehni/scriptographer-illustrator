@@ -16,8 +16,11 @@ pub struct Tokens {
     pub text: Color32,
     pub text_strong: Color32,
     pub text_dim: Color32,
-    pub text_disabled: Color32,
     pub icon: Color32,
+    pub icon_disabled: Color32,
+    pub edge: Color32,
+    pub tooltip: Color32,
+    pub tooltip_text: Color32,
     pub hover: Color32,
     pub tool_active: Color32,
     pub row_selected: Color32,
@@ -88,8 +91,14 @@ impl Tokens {
                 0.6,
             ),
             text_dim: mix(text, panel, 0.35),
-            text_disabled: mix(text, panel, 0.6),
-            icon: mix(text, panel, 0.1),
+            // As dim as Illustrator's own panels draw their icons:
+            icon: mix(text, panel, 0.35),
+            icon_disabled: mix(text, panel, 0.83),
+            // The border of a hovered button:
+            edge: mix(text, panel, 0.81),
+            // Illustrator's tooltips are light grey with dark text:
+            tooltip: Color32::from_gray(0xc7),
+            tooltip_text: Color32::from_gray(0x59),
             hover: mix(panel, text, 0.08),
             tool_active: mix(panel, text, 0.15),
             row_selected: mix(panel, accent, 0.4),
@@ -141,7 +150,24 @@ impl Tokens {
         visuals.widgets.noninteractive.bg_stroke.color = self.divider;
         visuals.widgets.inactive.weak_bg_fill = self.tool_active;
         visuals.widgets.hovered.weak_bg_fill = self.hover;
+        // Illustrator's buttons: no fill, a thin border, small corners, 21 points high:
+        let corners = egui::CornerRadius::same(2);
+        for (widget, fill) in [
+            (&mut visuals.widgets.inactive, self.panel),
+            (&mut visuals.widgets.hovered, self.hover),
+            (&mut visuals.widgets.active, self.tool_active),
+        ] {
+            widget.weak_bg_fill = fill;
+            widget.bg_stroke = egui::Stroke::new(1.0, self.edge);
+            widget.corner_radius = corners;
+            widget.expansion = 0.0;
+        }
         ctx.set_visuals(visuals);
+        ctx.all_styles_mut(|style| {
+            // Tooltips and the rest show and go at once, as Illustrator's:
+            style.animation_time = 0.0;
+            style.spacing.interact_size.y = 21.0;
+        });
         ctx.data_mut(|data| data.insert_temp(egui::Id::NULL, self));
     }
 }

@@ -413,16 +413,32 @@ impl Console {
         // lines again.
         let entered = ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none());
         let line_height = ui.text_style_height(&egui::TextStyle::Monospace);
-        // Longer text than the field shows scrolls in it:
-        let field = egui::ScrollArea::vertical()
-            .id_salt("input-scroll")
-            .max_height(self.input_lines as f32 * line_height + 2.0 * ui.spacing().button_padding.y)
+        // An inset field with a thin border, as Illustrator's; longer text than it shows scrolls in
+        // it:
+        let field = egui::Frame::NONE
+            .outer_margin(egui::Margin {
+                left: 5,
+                right: 5,
+                top: 6,
+                bottom: 0,
+            })
+            .inner_margin(egui::Margin::symmetric(4, 3))
+            .fill(t.input)
+            .stroke(egui::Stroke::new(1.0, t.divider))
+            .corner_radius(2)
             .show(ui, |ui| {
-                egui::TextEdit::multiline(&mut self.input)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_rows(self.input_lines)
-                    .desired_width(f32::INFINITY)
-                    .show(ui)
+                egui::ScrollArea::vertical()
+                    .id_salt("input-scroll")
+                    .max_height(self.input_lines as f32 * line_height)
+                    .show(ui, |ui| {
+                        egui::TextEdit::multiline(&mut self.input)
+                            .font(egui::TextStyle::Monospace)
+                            .frame(egui::Frame::NONE)
+                            .desired_rows(self.input_lines)
+                            .desired_width(f32::INFINITY)
+                            .show(ui)
+                    })
+                    .inner
             })
             .inner;
         if entered
@@ -440,13 +456,15 @@ impl Console {
         // Laid out from the bottom: the bar stays at the bottom, the log takes the height above it.
         let mut clear = false;
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            // The bar touches the frame, as in Illustrator's panels:
+            ui.spacing_mut().item_spacing.y = 0.0;
             widgets::bottom_bar(ui, |ui| {
                 // Scriptographer's console cleared with its refresh arrows.
                 clear =
                     widgets::icon_button(ui, "refresh-cw", "Clear Console", true, widgets::BUTTON)
                         .clicked();
             });
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            widgets::frame(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("log")
                     .auto_shrink([false, false])
@@ -555,10 +573,11 @@ fn resize_handle(ui: &mut egui::Ui, lines: &mut usize, line_height: f32, most: u
         });
     }
     *lines = (*lines).clamp(1, most.max(1));
-    let active = response.hovered() || response.dragged() || response.has_focus();
-    let line = rect.shrink2(vec2(0.0, if response.has_focus() { 5.5 } else { 6.0 }));
-    ui.painter()
-        .rect_filled(line, 0.0, if active { t.accent } else { t.divider });
+    // Only shows while it's used, as the field and the log have frames of their own:
+    if response.hovered() || response.dragged() || response.has_focus() {
+        let line = rect.shrink2(vec2(5.0, if response.has_focus() { 5.5 } else { 6.0 }));
+        ui.painter().rect_filled(line, 0.0, t.accent);
+    }
     let value = *lines as f64;
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Console Input Height")

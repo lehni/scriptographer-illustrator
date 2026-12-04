@@ -26,7 +26,8 @@ use crate::theme::Tokens;
 use crate::unicode::UnicodeString;
 use crate::widgets::{self, BUTTON, GAP};
 
-const ROW: f32 = 22.0;
+/// The tree's rows, as tight as Illustrator's lists.
+const ROW: f32 = 20.0;
 const INDENT: f32 = 14.0;
 
 pub struct Scripts {
@@ -109,6 +110,8 @@ impl Scripts {
         self.running = console.running();
         // Laid out from the bottom: the bar stays at the bottom, the tree takes the height above it.
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            // The bar touches the frame, as in Illustrator's panels:
+            ui.spacing_mut().item_spacing.y = 0.0;
             widgets::bottom_bar(ui, |ui| {
                 let script = self.selected.clone().filter(|path| path.is_file());
                 if widgets::icon_button(ui, "play", "Execute Script", script.is_some(), BUTTON)
@@ -160,11 +163,13 @@ impl Scripts {
                             .clicked();
                 });
             });
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            widgets::frame(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("tree")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        // Rows touch, as in Illustrator's lists:
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         for (depth, entry) in &rows {
                             match self.row(ui, *depth, entry) {
                                 Some(Action::Select) => self.selected = Some(entry.path.clone()),
@@ -329,7 +334,7 @@ impl Scripts {
         } else if resp.hovered() {
             ui.painter().rect_filled(rect, 0.0, t.hover);
         }
-        let x = rect.left() + 4.0 + depth as f32 * INDENT;
+        let x = rect.left() + 3.0 + depth as f32 * INDENT;
         let icon_rect = |x: f32| {
             egui::Rect::from_center_size(egui::pos2(x + 7.0, rect.center().y), vec2(14.0, 14.0))
         };

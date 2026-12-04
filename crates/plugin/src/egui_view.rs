@@ -437,6 +437,11 @@ impl EguiView {
         let Some(window) = self.window() else {
             return;
         };
+        // A hidden panel's layer hands out nothing to draw into, and asking for it waits for a
+        // second: it draws again as it shows.
+        if !window.isVisible() || self.isHiddenOrHasHiddenAncestor() {
+            return;
+        }
         let size = self.bounds().size;
         let scale = window.backingScaleFactor() as f32;
         let width = (size.width as f32 * scale).round() as u32;
@@ -480,6 +485,7 @@ impl EguiView {
             viewport.native_pixels_per_point = Some(scale);
         }
         let mut output = context.run_ui(input, |root| ui(root));
+        crate::tooltip::show(context, self);
         for command in &output.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
                 copy(text);

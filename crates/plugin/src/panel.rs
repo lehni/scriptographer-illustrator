@@ -138,6 +138,7 @@ impl Panel {
     pub fn show(&self, suites: &Suites) {
         let panel_suite = suites.panel;
         call!(panel_suite.Show(self.panel, 1));
+        self.repaint();
     }
 
     pub fn toggle(&self, suites: &Suites) {
@@ -145,6 +146,7 @@ impl Panel {
         let mut is_shown = 0;
         call!(panel_suite.IsShown(self.panel, &mut is_shown));
         call!(panel_suite.Show(self.panel, (is_shown == 0) as _));
+        self.repaint();
     }
 
     /// Illustrator requires panels to be destroyed when it shuts down.
