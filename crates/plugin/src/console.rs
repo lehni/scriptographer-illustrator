@@ -404,7 +404,7 @@ impl Console {
     }
 
     /// The console's panel, as the original Scriptographer's console was: a multi-line field on
-    /// top where Return runs the line it ends, and under it everything scripts printed, errors in
+    /// top where Return runs the line it ends and ⌘Return the selection or all of it, and under it everything scripts printed, errors in
     /// the error colour. The divider between them sets the field's height.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let t = Tokens::get(ui.ctx());
@@ -447,6 +447,25 @@ impl Console {
             let line = ended_line(&self.input, cursor);
             if !line.is_empty() {
                 self.run_source(&line);
+            }
+        }
+        // ⌘Return runs the selected text, or all of it, for code longer than a line:
+        let run_all = ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command_only());
+        if run_all && field.response.has_focus() {
+            let selected = field.cursor_range.and_then(|range| {
+                let [from, to] = [range.primary.index.0, range.secondary.index.0];
+                let (from, to) = (from.min(to), from.max(to));
+                (from < to).then(|| {
+                    self.input
+                        .chars()
+                        .skip(from)
+                        .take(to - from)
+                        .collect::<String>()
+                })
+            });
+            let source = selected.unwrap_or_else(|| self.input.clone());
+            if !source.trim().is_empty() {
+                self.run_source(&source);
             }
         }
         // The log keeps at least a few lines:
