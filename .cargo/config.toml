@@ -1,3 +1,7 @@
+# scriptographer-core is private: git fetches it with the system's credentials.
+[net]
+git-fetch-with-cli = true
+
 [alias]
 xtask = "run --quiet --package xtask --"
 

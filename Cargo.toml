@@ -22,12 +22,7 @@ opt-level = 2
 [profile.release]
 debug = "line-tables-only"
 
-# storytold's egui, as VectorCraft and craft-libs' craft-ui use it.
+# The runtime's canvas parses CSS colours as browsers do with Jürg's fork of color, as
+# scriptographer-core's own workspace patches it; Cargo only applies the root's patches.
 [patch.crates-io]
-ecolor = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-emath = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-epaint = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui_extras = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+color = { git = "https://github.com/lehni/color", rev = "5b8cee5887cb2c86fa31ef8e79d5df5ca724a3fe" }

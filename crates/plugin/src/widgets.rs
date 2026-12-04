@@ -1,9 +1,9 @@
 //! The panels' widgets, as VectorCraft draws them: icons, icon buttons and the bottom bar.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
-use craft_ui::icons::{SvgIconSet, SvgStyle};
-use egui::{Color32, CornerRadius, Rect, Response, Sense, Ui, Vec2, vec2};
+use egui::{Color32, CornerRadius, ImageSource, Rect, Response, Sense, Ui, Vec2, load::Bytes, vec2};
 
 use crate::theme::Tokens;
 
@@ -42,24 +42,36 @@ static ICONS: &[(&str, &[u8])] = icons![
     "trash-2",
 ];
 
-fn icons() -> &'static SvgIconSet {
-    static ICON_SET: OnceLock<SvgIconSet> = OnceLock::new();
-    ICON_SET.get_or_init(|| {
-        SvgIconSet::new(
-            ICONS,
-            SvgStyle {
-                current_color: "white",
-                stroke_width: Some("1.6"),
-            },
-            "bytes://icon/",
-            "file-code",
-        )
-    })
+/// The icons, drawn white to be tinted, their strokes thinner than Lucide's 2 units, as egui's SVG
+/// loader takes them: under URIs of their names, which egui caches them by.
+fn icon(name: &str) -> ImageSource<'static> {
+    static ICON_SET: OnceLock<HashMap<&str, Arc<[u8]>>> = OnceLock::new();
+    let icons = ICON_SET.get_or_init(|| {
+        ICONS
+            .iter()
+            .map(|(name, svg)| {
+                let svg = String::from_utf8_lossy(svg)
+                    .replace("currentColor", "white")
+                    .replace("stroke-width=\"2\"", "stroke-width=\"1.6\"");
+                (*name, Arc::from(svg.into_bytes()))
+            })
+            .collect()
+    });
+    // An icon that isn't there shows as a script's:
+    let bytes = icons
+        .get(name)
+        .or_else(|| icons.get("file-code"))
+        .cloned()
+        .unwrap_or_default();
+    ImageSource::Bytes {
+        uri: format!("bytes://icon/{name}.svg").into(),
+        bytes: Bytes::Shared(bytes),
+    }
 }
 
 /// Paints icon `name` into `rect`, tinted with `tint`.
 pub fn paint_icon(ui: &Ui, name: &str, rect: Rect, tint: Color32) {
-    egui::Image::new(icons().source(name))
+    egui::Image::new(icon(name))
         .tint(tint)
         .fit_to_exact_size(rect.size())
         .paint_at(ui, rect);

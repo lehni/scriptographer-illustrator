@@ -83,7 +83,7 @@ fn bundle(release: bool) -> Result<(), String> {
         &contents.join("Resources/txt/IDToFile.txt"),
         b"16000.svg\t\tScriptographerTool_N@2x.svg\n16001.svg\t\tScriptographerTool_D@2x.svg\n",
     )?;
-    // The Scriptographer panel's Examples, VectorCraft's, from the checkout the runtime comes from:
+    // The Scriptographer panel's Examples, VectorCraft's, from its checkout next to this one:
     let examples = root.join("../scriptographer-vectorcraft/assets/scriptographer/examples");
     copy_dir(&examples, &contents.join("Resources/Examples"))?;
     run(Command::new("codesign")
