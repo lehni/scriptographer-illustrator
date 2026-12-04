@@ -156,7 +156,11 @@ fn handle(caller: &CStr, selector: &CStr, message: *mut c_void) -> Result<(), sd
             return create_panels();
         } else if kind == sdk::kAIApplicationShutdownNotifier {
             destroy_panels();
-        } else if kind == sdk::kAIUIBrightnessChangedNotifier {
+        } else if kind == sdk::kAIUIBrightnessChangedNotifier
+            || kind == sdk::kAIApplicationActivatedNotifier
+        {
+            // Also as Illustrator comes back to the front, so what changed in the Finder shows,
+            // as Scriptographer's panel did:
             repaint();
         } else if kind == sdk::kAIArtSelectionChangedNotifier {
             document_changed();
@@ -263,6 +267,10 @@ fn startup(data: &sdk::SPMessageData) -> Result<(), sdk::ASErr> {
             sdk::kAIApplicationShutdownNotifier,
         ),
         (c"Scriptographer Theme", sdk::kAIUIBrightnessChangedNotifier),
+        (
+            c"Scriptographer Activated",
+            sdk::kAIApplicationActivatedNotifier,
+        ),
         // Sent for changes of the artwork too, unlike the document's own notifier:
         (
             c"Scriptographer Artwork",
