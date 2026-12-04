@@ -2,6 +2,7 @@
 //! its art through the project's host as scripts touch it, and whose changes go back to the art
 //! once a script ran. Adapted from VectorCraft's bridge (MIT/Apache-2.0).
 
+mod alpha;
 mod keys;
 pub mod pattern;
 pub mod raster;

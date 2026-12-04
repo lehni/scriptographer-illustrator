@@ -502,8 +502,16 @@ fn write_path_props(
     }
     if with_style {
         write_style(suites, art, props)?;
+        write_alpha(suites, art, props)?;
     }
     Ok(())
+}
+
+/// Writes the alpha of the colours in Paper.js's `props` as the opacity of `art`'s main fill and
+/// stroke.
+fn write_alpha(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(), Error> {
+    let opacity = ["fillColor", "strokeColor"].map(|key| super::alpha::of(&props[key]));
+    super::alpha::write(suites, art, opacity).map_err(|error| sdk_error(error, "writing opacity"))
 }
 
 fn write_segments(suites: &Suites, art: sdk::AIArtHandle, props: &Json) -> Result<(), Error> {
@@ -539,7 +547,7 @@ fn write_compound_props(suites: &Suites, art: sdk::AIArtHandle, props: &Json) ->
     for path in paths {
         write_style(suites, path, props)?;
     }
-    Ok(())
+    write_alpha(suites, art, props)
 }
 
 /// New art from Paper.js JSON (a path, a compound path, or a group of them), placed by `order`

@@ -195,6 +195,7 @@ pub fn content(suites: &Suites, art: sdk::AIArtHandle) -> Result<Json, sdk::ASEr
         PATH => {
             let mut props = path_geometry(suites, art)?;
             style(suites, art, &mut props)?;
+            super::alpha::add(suites, art, &mut props);
             json!(["Path", props])
         }
         COMPOUND_PATH => {
@@ -204,6 +205,7 @@ pub fn content(suites: &Suites, art: sdk::AIArtHandle) -> Result<Json, sdk::ASEr
             if let Some(&first) = paths.first() {
                 style(suites, first, &mut props)?;
             }
+            super::alpha::add(suites, art, &mut props);
             let children = paths
                 .iter()
                 .map(|&path| path_geometry(suites, path).map(|props| json!(["Path", props])))
