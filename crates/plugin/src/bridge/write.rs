@@ -1177,7 +1177,8 @@ pub fn gradient_color(
     Some(ai_color)
 }
 
-/// Writes whether `item` is visible, locked and selected, and its name.
+/// Writes whether `item` is visible, locked and selected, a guide and a clipping mask, and its
+/// name.
 fn write_attributes(
     call: &mut dyn Call<Handle>,
     item: &Handle,
@@ -1186,6 +1187,10 @@ fn write_attributes(
     let visible = truthy(&call.get(item, "visible")?);
     let locked = truthy(&call.get(item, "locked")?);
     let selected = truthy(&call.get(item, "selected")?);
+    let guide = truthy(&call.get(item, "guide")?);
+    let clip_mask = truthy(&call.get(item, "clipMask")?);
+    let class = call.get(item, "className")?;
+    let is_path = call.to_string(&class)? == "Path";
     let name = match call.get(item, "name")? {
         Value::String(name) => name,
         _ => String::new(),
@@ -1231,6 +1236,15 @@ fn write_attributes(
             call!(art_suite.SetArtUserAttr(art, which as i32, attributes as i32)),
             "writing attributes",
         )?;
+        // Only paths are guides in Illustrator:
+        if is_path {
+            let path_suite = bridge.suites.path;
+            sdk_result(
+                call!(path_suite.SetPathGuide(art, u8::from(guide))),
+                "writing a guide",
+            )?;
+        }
+        write_clip_mask(&bridge.suites, art, clip_mask)?;
         if let Some((offset, invert)) = wrap {
             sdk_result(
                 call!(art_suite.SetArtTextWrapProperty(art, offset, u8::from(invert))),
@@ -1240,6 +1254,57 @@ fn write_attributes(
         let name = UnicodeString::new(bridge.suites.unicode_string, &name);
         sdk_result(call!(art_suite.SetArtName(art, name.raw())), "naming art")
     })?
+}
+
+/// Makes `art` its group's clipping mask, or not. Paper.js's groups are clipped by their child that
+/// is one, Illustrator's need to be clipped for a child to be one, and to stop being so when none is.
+fn write_clip_mask(suites: &Suites, art: sdk::AIArtHandle, clip_mask: bool) -> Result<(), Error> {
+    let (art_suite, group_suite) = (suites.art, suites.group);
+    let mask = sdk::AIArtUserAttr_kArtIsClipMask as i32;
+    let mut attributes = 0;
+    sdk_result(
+        call!(art_suite.GetArtUserAttr(art, mask, &mut attributes)),
+        "reading attributes",
+    )?;
+    if (attributes != 0) == clip_mask {
+        return Ok(());
+    }
+    let mut parent = std::ptr::null_mut();
+    sdk_result(
+        call!(art_suite.GetArtParent(art, &mut parent)),
+        "reading the parent",
+    )?;
+    if clip_mask {
+        sdk_result(
+            call!(group_suite.SetGroupClipped(parent, 1)),
+            "clipping a group",
+        )?;
+        return sdk_result(
+            call!(art_suite.SetArtUserAttr(art, mask, mask)),
+            "making a clipping mask",
+        );
+    }
+    sdk_result(
+        call!(art_suite.SetArtUserAttr(art, mask, 0)),
+        "releasing a clipping mask",
+    )?;
+    // The group stays clipped while another child is a mask:
+    let mut child = std::ptr::null_mut();
+    call!(art_suite.GetArtFirstChild(parent, &mut child));
+    while !child.is_null() {
+        let mut attributes = 0;
+        call!(art_suite.GetArtUserAttr(child, mask, &mut attributes));
+        if attributes != 0 {
+            return Ok(());
+        }
+        let mut next = std::ptr::null_mut();
+        call!(art_suite.GetArtSibling(child, &mut next));
+        child = next;
+    }
+    sdk_result(
+        call!(group_suite.SetGroupClipped(parent, 0)),
+        "unclipping a group",
+    )
 }
 
 /// Gives `art` the effects of `item`, when they differ: setting them makes Illustrator draw them
