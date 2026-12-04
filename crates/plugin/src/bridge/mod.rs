@@ -9,6 +9,7 @@ pub mod raster;
 pub mod read;
 pub mod symbol;
 pub mod text;
+mod view;
 pub mod write;
 
 use std::cell::RefCell;
@@ -44,6 +45,9 @@ pub struct Bridge {
     /// Illustrator's current style as the scope's `project.currentStyle` has it when a run
     /// starts: what the script changes of it goes back to Illustrator.
     current_style: serde_json::Map<String, serde_json::Value>,
+    /// The scope's view and active layer as they were when a run started: what the script
+    /// changes of them goes back to Illustrator's window and current layer.
+    view: view::Synced,
 }
 
 /// An open document's project, which stays as long as the document, so the items scripts keep stay
@@ -100,6 +104,7 @@ pub fn install(
         pending_effects: Vec::new(),
         size: None,
         current_style: serde_json::Map::new(),
+        view: view::Synced::default(),
     });
     let natives = crate::effects::natives(runtime.engine())?;
     runtime.add_natives("effects", natives)?;
@@ -214,6 +219,7 @@ fn update(runtime: &mut Runtime<V8>, scope: &Scope<Handle>, reload: bool) -> Res
     runtime.set_current_style(scope, &styles)?;
     let current_style = current_style(runtime, scope)?;
     with(runtime, |bridge| bridge.current_style = current_style);
+    view::read(runtime, scope)?;
     if is_current {
         mark_current(runtime);
     }
@@ -368,6 +374,7 @@ pub fn write_back(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<()
         })
         .transpose()?;
     }
+    view::write(runtime, scope)?;
     if changed {
         let host = runtime.host().borrow();
         if let Some(bridge) = host.bridge::<Bridge>() {
