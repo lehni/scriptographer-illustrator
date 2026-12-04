@@ -10,7 +10,7 @@ new Effect({
         return event.art;
     }
 });
-var box = Path.rectangle({ point: [10, 20], size: [100, 50], name: 'box' });
+var box = Path.rectangle({ point: [10, 20], size: [100, 50], name: 'box', strokeColor: null });
 box.addEffect({ type: 'grow', parameters: { factor: 3 } });
 // The console keeps its tool from earlier runs:
 tool.onMouseDown = tool.onMouseDrag = tool.onMouseUp = tool.onMouseMove = null;

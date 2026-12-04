@@ -514,7 +514,7 @@ impl Drop for Parser<'_> {
 
 /// The art an effect's script gets: Illustrator gives an effect the art its own paint made, in a
 /// group with a copy of the path for each fill and stroke, even for a single one, where scripts
-/// get the item itself.
+/// get the item itself, with the fill and the stroke of the copies that paint them.
 fn unwrapped(mut art: Json) -> Json {
     let geometry = |art: &Json| {
         let props = &art[1];
@@ -528,17 +528,46 @@ fn unwrapped(mut art: Json) -> Json {
     loop {
         let children = art.get(1).and_then(|props| props["children"].as_array());
         let only = match children.map(Vec::as_slice) {
-            Some([first, rest @ ..])
+            Some(copies @ [first, rest @ ..])
                 if art[0] == "Group"
                     && rest.iter().all(|child| geometry(child) == geometry(first)) =>
             {
-                first.clone()
+                let mut item = first.clone();
+                for copy in copies {
+                    for (paint, keys) in PAINT {
+                        if !copy[1][paint].is_null()
+                            && let Some(props) = item.get_mut(1).and_then(Json::as_object_mut)
+                        {
+                            for key in keys {
+                                props.insert((*key).into(), copy[1][*key].clone());
+                            }
+                        }
+                    }
+                }
+                item
             }
             _ => return art,
         };
         art = only;
     }
 }
+
+/// The paints of a path, and the style properties that go with each.
+const PAINT: [(&str, &[&str]); 2] = [
+    ("fillColor", &["fillColor", "fillRule"]),
+    (
+        "strokeColor",
+        &[
+            "strokeColor",
+            "strokeWidth",
+            "strokeCap",
+            "strokeJoin",
+            "miterLimit",
+            "dashArray",
+            "dashOffset",
+        ],
+    ),
+];
 
 const PARAMETERS: &std::ffi::CStr = c"scriptographerParameters";
 

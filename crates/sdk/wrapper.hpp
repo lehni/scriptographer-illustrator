@@ -34,6 +34,7 @@
 #include "AIArtStyleParser.h"
 #include "AIGradient.h"
 #include "AIPattern.h"
+#include "AISwatchList.h"
 #include "AIHardSoft.h"
 #include "AISymbol.h"
 #include "AIRaster.h"

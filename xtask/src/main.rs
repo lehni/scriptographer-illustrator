@@ -68,7 +68,7 @@ fn bundle(release: bool) -> Result<(), String> {
         &pipl::encode(NAME, ENTRY_POINT),
     )?;
     // The tool's icons, which the plug-in names by their resource IDs (`tool::ICON` and
-    // `tool::DARK_ICON`): the one for dark UIs drawn in white.
+    // `tool::DARK_ICON`): the pencil is in colour, the same in light and dark UIs.
     let icon =
         fs::read_to_string(root.join("resources/tool.svg")).map_err(|error| error.to_string())?;
     write(
@@ -77,7 +77,7 @@ fn bundle(release: bool) -> Result<(), String> {
     )?;
     write(
         &contents.join("Resources/svg/ScriptographerTool_D@2x.svg"),
-        icon.replace("fill=\"#000\"", "fill=\"#fff\"").as_bytes(),
+        icon.as_bytes(),
     )?;
     write(
         &contents.join("Resources/txt/IDToFile.txt"),

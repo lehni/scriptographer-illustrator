@@ -10,9 +10,10 @@ Path.rectangle({
 //@jsx
 var d = app.activeDocument;
 var item = d.pathItems[0];
-[d.patterns.getByName('bars').name, item.fillColor.typename, item.fillColor.pattern.name].join(' ')
+[d.patterns.getByName('bars').name, item.fillColor.typename, item.fillColor.pattern.name,
+    d.swatches.getByName('bars').color.typename].join(' ')
 //@expect
-bars PatternColor bars
+bars PatternColor bars PatternColor
 //@jsx
 // What Illustrator draws, rasterized, here and in a new document, which reads the pattern anew:
 function rasterize(d, item) {

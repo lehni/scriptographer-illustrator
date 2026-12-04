@@ -154,8 +154,45 @@ pub fn new_definition(
     let mut name = UnicodeString::new(suites.unicode_string, name.unwrap_or("New Pattern"));
     check(call!(pattern_suite.NewPatternName(name.raw_mut())))
         .and_then(|()| check(call!(pattern_suite.SetPatternName(pattern, name.raw()))))
-        .and_then(|()| key(suites, pattern))
-        .map_err(|error| sdk_error(error, "naming a pattern"))
+        .map_err(|error| sdk_error(error, "naming a pattern"))?;
+    add_swatch(suites, pattern).map_err(|error| sdk_error(error, "adding a swatch"))?;
+    key(suites, pattern).map_err(|error| sdk_error(error, "naming a pattern"))
+}
+
+/// Lists `pattern` in the document's swatches, as Illustrator's own new patterns are; the swatch
+/// takes the pattern's name.
+fn add_swatch(suites: &Suites, pattern: sdk::AIPatternHandle) -> Result<(), sdk::ASErr> {
+    let swatches = OptionalSuite::<sdk::AISwatchListSuite>::acquire(
+        suites.basic,
+        sdk::kAISwatchListSuite,
+        sdk::kAISwatchListSuiteVersion,
+    )
+    .ok_or(crate::suites::MISSING)?;
+    let swatches = swatches.suite;
+    // SAFETY: the suite's function, which takes null for the current document's swatches.
+    let swatch = swatches
+        .InsertNthSwatch
+        .map_or(std::ptr::null_mut(), |insert| unsafe {
+            insert(std::ptr::null_mut(), -1)
+        });
+    if swatch.is_null() {
+        return Err(sdk::kBadParameterErr as sdk::ASErr);
+    }
+    let mut color = sdk::AIColor {
+        kind: sdk::AIColorTag_kPattern,
+        ..Default::default()
+    };
+    color.c.p = sdk::AIPatternStyle {
+        pattern,
+        scale: sdk::AIRealPoint { h: 100.0, v: 100.0 },
+        transform: sdk::AIRealMatrix {
+            a: 1.0,
+            d: 1.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    check(call!(swatches.SetAIColor(swatch, &mut color)))
 }
 
 /// Where Illustrator's own coordinates have the ruler origin.

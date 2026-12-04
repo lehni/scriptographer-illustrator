@@ -10,7 +10,7 @@ new Effect({
         return event.art;
     }
 });
-var path = Path.rectangle({ point: [10, 20], size: [100, 50], name: 'box' });
+var path = Path.rectangle({ point: [10, 20], size: [100, 50], name: 'box', strokeColor: null });
 path.addEffect({ type: 'grow', parameters: { factor: 3 } });
 //@jsx
 var b = app.activeDocument.pageItems[0].visibleBounds;
