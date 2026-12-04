@@ -7,6 +7,7 @@ mod keys;
 pub mod pattern;
 pub mod raster;
 pub mod read;
+mod shape;
 pub mod symbol;
 pub mod text;
 mod view;

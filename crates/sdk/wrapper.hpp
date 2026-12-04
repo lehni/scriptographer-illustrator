@@ -15,6 +15,7 @@
 #include "AIArt.h"
 #include "AIGroup.h"
 #include "AIPath.h"
+#include "AIShapeConstruction.h"
 #include "AIPathStyle.h"
 #include "AIDocument.h"
 #include "AIContext.h"

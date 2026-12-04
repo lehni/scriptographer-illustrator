@@ -108,6 +108,7 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
         "PathText",
         "SymbolItem",
         "Raster",
+        "Shape",
     ]
     .contains(&class.as_str())
     {
@@ -122,6 +123,13 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
     }
     let art = if class == "AreaText" || class == "PathText" {
         new_path_text(call, item, class == "AreaText", order, prep)?
+    } else if class == "Shape" {
+        let shape = shape(call, item)?;
+        let matrix = matrix(call, item)?;
+        with_bridge(call, |bridge| {
+            super::shape::new(&bridge.suites, &shape, matrix, order, prep)
+                .map_err(|error| sdk_error(error, "making a shape"))
+        })??
     } else if class == "SymbolItem" {
         let (key, matrix) = instance(call, item)?;
         with_bridge(call, |bridge| {
@@ -145,6 +153,8 @@ fn create(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Option<sdk::AIAr
         // Their text path is written with them:
         "AreaText" | "PathText" => write_text(call, item, art, true, false)?,
         "Raster" => write_raster(call, item, art, true)?,
+        // Made at its size and place, it takes only its paint:
+        "Shape" => write_shape(call, item, art, false, true)?,
         "Group" | "Layer" | "CompoundPath" => {
             for child in children(call, item)? {
                 create(call, &child)?;
@@ -432,6 +442,7 @@ fn update(
             })??;
         }
         "HostItem" if flags & change::MATRIX != 0 => write_host_item(call, item, art)?,
+        "Shape" if geometry || style => write_shape(call, item, art, geometry, style)?,
         "PointText" | "AreaText" | "PathText" => write_text(
             call,
             item,
@@ -1186,6 +1197,65 @@ pub fn gradient_color(
     Some(ai_color)
 }
 
+/// Paper.js's shape `item`: its type, size and the radii of its corners.
+fn shape(call: &mut dyn Call<Handle>, item: &Handle) -> Result<super::shape::Shape, Error> {
+    let kind = call.get(item, "type")?;
+    let kind = call.to_string(&kind)?;
+    let size = handle(call.get(item, "size")?, "size")?;
+    let [width, height] = numbers(call, &size, ["width", "height"])?;
+    let radius = match call.get(item, "radius")? {
+        Value::Number(radius) => (radius, radius),
+        Value::Js(radius) => {
+            let [x, y] = numbers(call, &radius, ["width", "height"])?;
+            (x, y)
+        }
+        _ => (0.0, 0.0),
+    };
+    Ok(super::shape::Shape {
+        kind,
+        size: (width, height),
+        radius,
+    })
+}
+
+/// The values of `item`'s matrix.
+fn matrix(call: &mut dyn Call<Handle>, item: &Handle) -> Result<[f64; 6], Error> {
+    let matrix = handle(call.get(item, "matrix")?, "matrix")?;
+    let values = handle(call.get(&matrix, "values")?, "values")?;
+    numbers(call, &values, ["0", "1", "2", "3", "4", "5"])
+}
+
+/// Writes the shape `item` to its art: its geometry, as the path it is, and its paint.
+fn write_shape(
+    call: &mut dyn Call<Handle>,
+    item: &Handle,
+    art: sdk::AIArtHandle,
+    geometry: bool,
+    style: bool,
+) -> Result<(), Error> {
+    let json = export(call, item)?;
+    let path = if geometry {
+        let path = handle(
+            method(call, item, "toPath", &[Value::Bool(false)])?,
+            "toPath()",
+        )?;
+        Some(export(call, &path)?)
+    } else {
+        None
+    };
+    with_bridge(call, |bridge| {
+        let suites = &bridge.suites;
+        if let Some(path) = &path {
+            write_segments(suites, art, &path[1])?;
+        }
+        if style {
+            write_style(suites, art, &json[1])?;
+            write_alpha(suites, art, &json[1])?;
+        }
+        Ok(())
+    })?
+}
+
 /// Moves Illustrator's art of the host item `item`, an object Paper.js has no class for, by its
 /// matrix, then has the project read the item again: its matrix is the identity again, as items
 /// that apply their matrix have, so the next move starts from here.
@@ -1194,9 +1264,7 @@ fn write_host_item(
     item: &Handle,
     art: sdk::AIArtHandle,
 ) -> Result<(), Error> {
-    let values = handle(call.get(item, "matrix")?, "matrix")?;
-    let values = handle(call.get(&values, "values")?, "values")?;
-    let matrix = numbers(call, &values, ["0", "1", "2", "3", "4", "5"])?;
+    let matrix = matrix(call, item)?;
     if matrix == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
         return Ok(());
     }
