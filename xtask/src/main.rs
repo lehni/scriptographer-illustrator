@@ -1,6 +1,6 @@
 //! The repository's tasks: `cargo xtask bundle [--release]` builds the plug-in as an Illustrator
 //! plug-in bundle, target/plug-ins/Scriptographer.aip: a folder of its own, for Illustrator's
-//! additional plug-ins folder.
+//! additional plug-ins folder. `cargo xtask release` zips a release build of it with the licence.
 
 mod illustrator_test;
 mod pipl;
@@ -19,11 +19,14 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("bundle") => bundle(args.iter().any(|arg| arg == "--release")),
+        Some("release") => release(),
         Some("test-illustrator") => illustrator_test::run(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join(".."),
             args.get(1).map(String::as_str),
         ),
-        _ => Err("usage: cargo xtask bundle [--release] | test-illustrator [name]".to_owned()),
+        _ => Err(
+            "usage: cargo xtask bundle [--release] | release | test-illustrator [name]".to_owned(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -90,6 +93,30 @@ fn bundle(release: bool) -> Result<(), String> {
         .args(["--force", "--sign", "-"])
         .arg(&bundle))?;
     println!("{}", bundle.canonicalize().unwrap_or(bundle).display());
+    Ok(())
+}
+
+/// Zips the release bundle and the licence in a folder named after the version, as
+/// target/Scriptographer-<version>.zip.
+fn release() -> Result<(), String> {
+    bundle(true)?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let name = format!("{NAME}-{}", env!("CARGO_PKG_VERSION"));
+    let folder = root.join("target/release").join(&name);
+    let _ = fs::remove_dir_all(&folder);
+    copy_dir(
+        &root.join("target/plug-ins").join(format!("{NAME}.aip")),
+        &folder.join(format!("{NAME}.aip")),
+    )?;
+    copy(&root.join("LICENSE.txt"), &folder.join("LICENSE.txt"))?;
+    let zip = root.join("target").join(format!("{name}.zip"));
+    let _ = fs::remove_file(&zip);
+    // ditto keeps the bundle's code signature, without the resource forks Finder would add.
+    run(Command::new("ditto")
+        .args(["-c", "-k", "--norsrc", "--keepParent"])
+        .arg(&folder)
+        .arg(&zip))?;
+    println!("{}", zip.canonicalize().unwrap_or(zip).display());
     Ok(())
 }
 

@@ -2,6 +2,10 @@
 
 Paper.js scripts in Adobe Illustrator, with Scriptographer's runtime.
 
+## Installing
+
+Scriptographer runs in Illustrator 2026 on macOS. Unzip the release and move `Scriptographer.aip` into Illustrator's `Plug-ins` folder (`/Applications/Adobe Illustrator 2026/Plug-ins`), then restart Illustrator. Its tool is in the toolbar, its panel under Window › Scriptographer.
+
 ## Building
 
 The build reads the Illustrator SDK from a local folder, by default `../adobe/Adobe Illustrator 2026 SDK` (set `ILLUSTRATOR_SDK` to use another). The SDK's licence allows it for internal development only: it never enters this repository.
@@ -10,7 +14,7 @@ The build reads the Illustrator SDK from a local folder, by default `../adobe/Ad
 cargo xtask bundle [--release]
 ```
 
-builds the plug-in as `target/plug-ins/Scriptographer.aip`. Set Illustrator's additional plug-ins folder (Settings › Plug-ins & Scratch Disks) to `target/plug-ins` to load it. It logs to `~/Library/Logs/Scriptographer.log`.
+builds the plug-in as `target/plug-ins/Scriptographer.aip`, and `cargo xtask release` zips a release build of it with the licence as `target/Scriptographer-<version>.zip`. Set Illustrator's additional plug-ins folder (Settings › Plug-ins & Scratch Disks) to `target/plug-ins` to load it. It logs to `~/Library/Logs/Scriptographer.log`.
 
 Illustrator loads only a Mach-O bundle (`-bundle`) that carries a `PkgInfo` and an `.rsrc` resource file of its name, even an empty one, next to its PiPL in `Resources/pipl/plugin.pipl`.
 
