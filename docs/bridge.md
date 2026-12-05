@@ -36,7 +36,7 @@ Between runs the user edits the document: on Illustrator's change notifiers (art
 
 ## Scope
 
-Layers, groups, paths and compound paths, their selection and paint (flat colours, gradients and patterns); text (point, area and on a path, linked into stories, with character and paragraph styles, columns and text wrap); symbols; raster art. Not yet: placed (linked) images, which read as `HostItem`s, and Paper.js's balanced line wrap, which Illustrator has no counterpart for. Paragraph styles go through version 101 of the ATE ParaFeatures suite: the 2026 SDK header's later version doesn't match the table Illustrator registers.
+Layers, groups, paths and compound paths, their selection and paint (flat colours, gradients and patterns); text (point, area and on a path, linked into stories, with character and paragraph styles, columns and text wrap); symbols; raster art, also placed (linked) images, as rasters with `linked` set, embedded by `embed()`. Not yet: Paper.js's balanced line wrap, which Illustrator has no counterpart for. Paragraph styles go through version 101 of the ATE ParaFeatures suite: the 2026 SDK header's later version doesn't match the table Illustrator registers.
 
 ## Layout
 
