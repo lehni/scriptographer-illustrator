@@ -5,8 +5,9 @@
 //!
 //! A test is a file of blocks, each after a line naming its kind:
 //! `//@paper` runs PaperScript in the plug-in's console (any `Error:` line fails the test),
-//! `//@jsx` runs ExtendScript in Illustrator, and `//@expect` is the text the block before it
-//! must give, trimmed.
+//! `//@jsx` runs ExtendScript in Illustrator, `//@file` runs the script file or package its line
+//! names, in tests/illustrator, as the scripts panel does, and `//@expect` is the text the block
+//! before it must give, trimmed.
 
 use std::{
     fs,
@@ -50,7 +51,7 @@ pub fn run(root: &Path, only: Option<&str>) -> Result<(), String> {
             .map_err(|error| format!("reading {}: {error}", file.display()))?;
         // Each test in an RGB document of its own, closed without saving:
         jsx("app.documents.add(DocumentColorSpace.RGB); 'ok'")?;
-        let result = run_test(&mut control, &source);
+        let result = run_test(&mut control, &dir, &source);
         jsx("app.activeDocument.close(SaveOptions.DONOTSAVECHANGES); 'ok'")?;
         match result {
             Ok(()) => println!("ok   {name}"),
@@ -73,12 +74,18 @@ pub fn run(root: &Path, only: Option<&str>) -> Result<(), String> {
     }
 }
 
-fn run_test(control: &mut Control, source: &str) -> Result<(), String> {
+fn run_test(control: &mut Control, dir: &Path, source: &str) -> Result<(), String> {
     let mut last = String::new();
     for (kind, block) in blocks(source) {
         match kind {
-            "paper" => {
-                last = match control.call(json!({ "method": "run", "source": block }))? {
+            // What the console runs, or the file or package the line names, as the panel does:
+            "paper" | "file" => {
+                let request = if kind == "paper" {
+                    json!({ "method": "run", "source": block })
+                } else {
+                    json!({ "method": "runFile", "path": dir.join(block.trim()) })
+                };
+                last = match control.call(request)? {
                     Value::String(output) => output,
                     other => other.to_string(),
                 };

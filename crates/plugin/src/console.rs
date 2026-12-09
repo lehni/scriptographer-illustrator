@@ -114,11 +114,11 @@ impl Console {
             .collect()
     }
 
-    /// Runs the script `path` in a runtime of its own, `script.file` set and its `localStorage`
-    /// kept in Scriptographer's folder of them. It replaces the one that runs the same file, and
-    /// stops the others, unless they keep alive or are the tool script.
+    /// Runs the script `path`, a file or a package, in a runtime of its own, `script.file` set
+    /// and its `localStorage` kept in Scriptographer's folder of them. It replaces the one that
+    /// runs the same script, and stops the others, unless they keep alive or are the tool script.
     pub fn run_file(&mut self, path: &Path) {
-        let source = match std::fs::read_to_string(path) {
+        let source = match std::fs::read_to_string(crate::script::file(path)) {
             Ok(source) => source,
             Err(error) => {
                 self.lines

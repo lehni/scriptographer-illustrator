@@ -21,6 +21,7 @@ use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
 
 use crate::console::Console;
 use crate::folders::{self, ScriptFolder};
+use crate::script::is_script;
 use crate::suites::{OptionalSuite, Suites, call};
 use crate::theme::Tokens;
 use crate::unicode::UnicodeString;
@@ -161,7 +162,7 @@ impl Scripts {
             // The bar touches the frame, as in Illustrator's panels:
             ui.spacing_mut().item_spacing.y = 0.0;
             widgets::bottom_bar(ui, |ui| {
-                let script = self.selected.clone().filter(|path| path.is_file());
+                let script = self.selected.clone().filter(|path| is_script(path));
                 if widgets::icon_button(ui, "play", "Execute Script", script.is_some(), BUTTON)
                     .clicked()
                 {
@@ -275,7 +276,7 @@ impl Scripts {
         }
         if let Some(create) = create {
             let into = self.selected.as_ref().and_then(|path| {
-                if path.is_dir() {
+                if !is_script(path) {
                     Some(path.clone())
                 } else {
                     path.parent().map(Path::to_path_buf)
@@ -305,7 +306,7 @@ impl Scripts {
             console.stop();
         }
         if let Some(path) = edit {
-            open(&path);
+            open(&crate::script::file(&path));
         }
     }
 
@@ -425,7 +426,7 @@ impl Scripts {
             return;
         };
         let mut name = name.to_owned();
-        if path.is_file()
+        if is_script(path)
             && Path::new(&name).extension().is_none()
             && let Some(extension) = path.extension()
         {
@@ -460,7 +461,10 @@ impl Scripts {
             .unwrap_or_default();
         let base = format!("{} copy", stem.to_string_lossy());
         let copy = folder.join(free_name(folder, &base, &extension));
-        if std::fs::copy(path, &copy).is_ok() {
+        if NSFileManager::defaultManager()
+            .copyItemAtURL_toURL_error(&url(path), &url(&copy))
+            .is_ok()
+        {
             self.selected = Some(copy);
         }
     }
@@ -503,7 +507,7 @@ impl Scripts {
             resp.request_focus();
             let stem = Path::new(name.as_str())
                 .file_stem()
-                .filter(|_| path.is_file())
+                .filter(|_| is_script(path))
                 .map_or(name.chars().count(), |stem| {
                     stem.to_string_lossy().chars().count()
                 });
@@ -765,7 +769,8 @@ pub fn file_name(path: &Path) -> String {
     )
 }
 
-/// The folders and scripts in `folder`: folders first, each sorted by name; hidden ones left out.
+/// The folders and scripts in `folder`: folders first, each sorted by name; hidden ones, and
+/// `.js` folders that aren't packages, left out.
 fn entries(folder: &Path) -> Vec<Entry> {
     let mut entries: Vec<Entry> = std::fs::read_dir(folder)
         .into_iter()
@@ -774,8 +779,8 @@ fn entries(folder: &Path) -> Vec<Entry> {
         .map(|entry| entry.path())
         .filter(|path| !file_name(path).starts_with('.'))
         .filter_map(|path| {
-            let folder = path.is_dir();
-            (folder || path.extension().is_some_and(|ext| ext == "js")).then(|| Entry {
+            let folder = path.is_dir() && path.extension().is_none_or(|ext| ext != "js");
+            (folder || is_script(&path)).then(|| Entry {
                 name: file_name(&path),
                 path,
                 folder,

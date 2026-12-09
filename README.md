@@ -32,7 +32,7 @@ osascript -e 'tell application id "com.adobe.illustrator" to do javascript "app.
 
 ## Testing
 
-`cargo xtask test-illustrator [prefix]` runs the tests in `tests/illustrator` against Illustrator with the plug-in loaded, each in a new RGB document it closes after. It starts Illustrator hidden, with the control channel (`SCRIPTOGRAPHER_CONTROL`, see `crates/plugin/src/control.rs`), and refuses while an Illustrator without it runs. A test's blocks run in order: `//@paper` PaperScript in the console, `//@jsx` ExtendScript, `//@tool` the Scriptographer tool's events, one a line, `//@overlay` whether the overlay shows anything, and `//@expect` what the block before it printed.
+`cargo xtask test-illustrator [prefix]` runs the tests in `tests/illustrator` against Illustrator with the plug-in loaded, each in a new RGB document it closes after. It starts Illustrator hidden, with the control channel (`SCRIPTOGRAPHER_CONTROL`, see `crates/plugin/src/control.rs`), and refuses while an Illustrator without it runs. A test's blocks run in order: `//@paper` PaperScript in the console, `//@jsx` ExtendScript, `//@file` the script file or package its line names, as the panel runs it, `//@tool` the Scriptographer tool's events, one a line, `//@overlay` whether the overlay shows anything, and `//@expect` what the block before it printed.
 
 Hidden, Illustrator now and then crashes in its own code as ExtendScript adds a test's document (`Connection is invalid` from AppleScript): run the suite again. Adding the next document before closing the last one avoids that, but breaks ExtendScript's text attributes in the new document after test 12.
 

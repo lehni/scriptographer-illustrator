@@ -23,7 +23,7 @@ type Handle = <V8 as Engine>::Handle;
 
 pub struct Script {
     pub id: u64,
-    /// The file it runs; none for the console's.
+    /// The script it runs, a file or a package (see `is_script()`); none for the console's.
     pub path: Option<PathBuf>,
     runtime: Runtime<V8>,
     scope: Scope<Handle>,
@@ -50,7 +50,7 @@ impl Script {
                 PathBuf::from(home).join("Library/Application Support/Scriptographer/Storage")
             });
             let setup = Setup {
-                file: Some(path.to_string_lossy().into_owned()),
+                file: Some(file(path).to_string_lossy().into_owned()),
                 storage,
                 ..Setup::default()
             };
@@ -266,6 +266,22 @@ impl Script {
             Ok(palettes) => self.palettes.extend(palettes),
             Err(error) => log.push(Line::Error(error.to_string())),
         }
+    }
+}
+
+/// Whether `path` is a script: a `.js` file, or a package, a `.js` folder that runs its
+/// `main.js`.
+pub fn is_script(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "js")
+        && (path.is_file() || path.join("main.js").is_file())
+}
+
+/// The file the script `path` runs: a package's `main.js`.
+pub fn file(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        path.join("main.js")
+    } else {
+        path.to_path_buf()
     }
 }
 
