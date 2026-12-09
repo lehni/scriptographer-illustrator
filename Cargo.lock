@@ -2251,7 +2251,7 @@ dependencies = [
 [[package]]
 name = "scriptographer-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lehni/scriptographer-core?rev=27519e4#27519e4df405e4d6d1c2d78ce9415efc77700a8e"
+source = "git+https://github.com/lehni/scriptographer-core?rev=fd1426d#fd1426d588e81dec1c6d8a96d4f20079ab04a6af"
 dependencies = [
  "brotli",
  "flate2",

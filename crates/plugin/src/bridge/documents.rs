@@ -43,7 +43,7 @@ pub fn natives(engine: &mut V8) -> Result<Vec<(&'static str, Handle)>, Error> {
 }
 
 /// The document of the project in `args`, `None` for a project of a script's own.
-fn document_arg(
+pub(super) fn document_arg(
     call: &mut dyn Call<Handle>,
     args: &[Value<Handle>],
 ) -> Result<Option<sdk::AIDocumentHandle>, Error> {

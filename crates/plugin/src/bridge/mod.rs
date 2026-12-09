@@ -3,6 +3,7 @@
 //! once a script ran. Adapted from VectorCraft's bridge (MIT/Apache-2.0).
 
 mod alpha;
+mod artboards;
 mod documents;
 mod keys;
 pub mod pattern;
@@ -128,13 +129,16 @@ pub fn install(
     runtime.add_natives("effects", natives)?;
     let natives = documents::natives(runtime.engine())?;
     runtime.add_natives("documents", natives)?;
+    let natives = artboards::natives(runtime.engine())?;
+    runtime.add_natives("artboards", natives)?;
     // Effect.add() and remove() define and forget them through the natives:
     let paper = runtime.paper().clone();
     runtime.engine().with_call(|call| {
         let effect = object(call, &paper, "Effect")?;
         scriptographer_runtime::call_bundle(call, "watchEffects", &[Value::Js(effect)])?;
-        // `Project` gets Illustrator's documents:
-        scriptographer_runtime::call_bundle(call, "setupDocuments", &[Value::Js(paper.clone())])
+        // `Project` gets Illustrator's documents, and their artboards:
+        scriptographer_runtime::call_bundle(call, "setupDocuments", &[Value::Js(paper.clone())])?;
+        scriptographer_runtime::call_bundle(call, "setupArtboards", &[Value::Js(paper.clone())])
             .map(|_| ())
     })
 }

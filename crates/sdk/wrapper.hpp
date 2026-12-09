@@ -31,6 +31,7 @@
 #include "AIPreference.h"
 #include "AITimer.h"
 #include "AIDocumentList.h"
+#include "AIArtboard.h"
 #include "AIArtStyle.h"
 #include "AIArtStyleParser.h"
 #include "AIGradient.h"
