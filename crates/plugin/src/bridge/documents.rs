@@ -228,11 +228,25 @@ fn get_export_formats(
     Ok(Value::String(json!(formats).to_string()))
 }
 
-/// The project of `document`, which the bridge makes for a document it didn't know.
-fn project_of(
+/// The project of the document a script opened or created. Unless `activate` is `false`, it stays
+/// in front once the run is over, else the one in front comes back.
+fn opened(
     call: &mut dyn Call<Handle>,
     document: sdk::AIDocumentHandle,
+    activate: Option<&Value<Handle>>,
 ) -> Result<Value<Handle>, Error> {
+    let activate = !matches!(activate, Some(Value::Bool(false)));
+    with_bridge(call, |bridge| {
+        if activate || bridge.front.is_null() {
+            bridge.front = document;
+            Ok(())
+        } else {
+            let list = bridge.suites.document_list;
+            check(call!(list.Activate(bridge.front, 1)))
+        }
+    })?
+    .map_err(sdk_error("Activate"))?;
+    // The bridge makes the project of a document it didn't know:
     let known = with_bridge(call, |bridge| {
         bridge
             .documents
@@ -272,7 +286,7 @@ fn open(
             crate::suites::error_name(error)
         ))
     })?;
-    project_of(call, document)
+    opened(call, document, args.get(1))
 }
 
 fn create(
@@ -318,7 +332,7 @@ fn create(
         .map(|_| document)
     })?
     .map_err(sdk_error("creating a document"))?;
-    project_of(call, document)
+    opened(call, document, args.get(2))
 }
 
 fn save(

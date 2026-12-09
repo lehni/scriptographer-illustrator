@@ -1,5 +1,5 @@
-// Scripts save, export, create and close documents, and know their names, files and whether
-// they changed; a project of a script's own is no document.
+// Scripts save, export, create and close documents, in front or behind, and know their names,
+// files and whether they changed; a project of a script's own is no document.
 //@paper
 var document = project;
 var scratch = new Project();
@@ -56,3 +56,27 @@ shown.close(SaveOptions.DONOTSAVECHANGES);
 result
 //@expect
 true 2
+//@paper
+// A new document stays in front once the run is over, unless it opened behind:
+Project.create().then(function (created) {
+  print(created.name !== project.name);
+});
+//@jsx
+var front = app.activeDocument;
+var result = (front.name !== 'scriptographer-48.ai') + ' ' + app.documents.length;
+front.close(SaveOptions.DONOTSAVECHANGES);
+result
+//@expect
+true 2
+//@paper
+Project.create(null, { activate: false }).then(function (created) {
+  print(created.name !== project.name, created.isActive());
+});
+//@expect
+true false
+//@jsx
+var result = app.activeDocument.name + ' ' + app.documents.length;
+app.documents[1].close(SaveOptions.DONOTSAVECHANGES);
+result
+//@expect
+scriptographer-48.ai 2
