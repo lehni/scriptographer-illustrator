@@ -11,6 +11,7 @@ mod placed;
 pub mod raster;
 pub mod read;
 mod shape;
+mod swatch;
 pub mod symbol;
 pub mod text;
 mod view;
@@ -131,15 +132,18 @@ pub fn install(
     runtime.add_natives("documents", natives)?;
     let natives = artboards::natives(runtime.engine())?;
     runtime.add_natives("artboards", natives)?;
+    let natives = swatch::natives(runtime.engine())?;
+    runtime.add_natives("swatches", natives)?;
     // Effect.add() and remove() define and forget them through the natives:
     let paper = runtime.paper().clone();
     runtime.engine().with_call(|call| {
         let effect = object(call, &paper, "Effect")?;
         scriptographer_runtime::call_bundle(call, "watchEffects", &[Value::Js(effect)])?;
-        // `Project` gets Illustrator's documents, and their artboards:
-        scriptographer_runtime::call_bundle(call, "setupDocuments", &[Value::Js(paper.clone())])?;
-        scriptographer_runtime::call_bundle(call, "setupArtboards", &[Value::Js(paper.clone())])
-            .map(|_| ())
+        // `Project` gets Illustrator's documents, with their artboards and swatches:
+        for setup in ["setupDocuments", "setupArtboards", "setupSwatches"] {
+            scriptographer_runtime::call_bundle(call, setup, &[Value::Js(paper.clone())])?;
+        }
+        Ok(())
     })
 }
 
@@ -524,7 +528,6 @@ fn current_style(
     runtime: &mut Runtime<V8>,
     scope: &Scope<Handle>,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Error> {
-    let paper = runtime.paper().clone();
     runtime.engine().with_call(|call| {
         let project = object(call, scope.handle(), "project")?;
         let style = object(call, &project, "currentStyle")?;
@@ -533,9 +536,7 @@ fn current_style(
             let value = call.get(&style, key)?;
             call.set(&props, key, &value)?;
         }
-        let base = object(call, &paper, "Base")?;
-        let json = method(call, &base, "exportJSON", &[Value::Js(props)])?;
-        match write::exported(call, &json)? {
+        match write::export_value(call, Value::Js(props))? {
             serde_json::Value::Object(props) => Ok(props),
             _ => Ok(serde_json::Map::new()),
         }
@@ -832,7 +833,7 @@ fn get_ancestor_keys(
     Ok(Value::Js(call.new_array(&keys)?))
 }
 
-/// `host.getDefinition(key)`: the symbol or pattern `key` names, as Paper.js JSON.
+/// `host.getDefinition(key)`: the symbol, pattern or swatch `key` names, as Paper.js JSON.
 fn get_definition(
     call: &mut dyn Call<Handle>,
     this: &Value<Handle>,
@@ -842,15 +843,20 @@ fn get_definition(
         return Err(Error::Script("getDefinition: no key".into()));
     };
     this_document(call, this)?;
-    let json = with_bridge(call, |bridge| match key.starts_with(pattern::PREFIX) {
-        true => pattern::definition(&bridge.suites, key),
-        false => symbol::definition(&bridge.suites, key),
+    let json = with_bridge(call, |bridge| {
+        if key.starts_with(pattern::PREFIX) {
+            pattern::definition(&bridge.suites, key)
+        } else if key.starts_with(swatch::PREFIX) {
+            swatch::definition(&bridge.suites, key)
+        } else {
+            symbol::definition(&bridge.suites, key)
+        }
     })?
     .map_err(sdk_error("getDefinition"))?;
     Ok(json.map_or(Value::Null, |json| Value::String(json.to_string())))
 }
 
-/// `host.getDefinitionKeys(class)`: the keys of the document's symbols or patterns.
+/// `host.getDefinitionKeys(class)`: the keys of the document's symbols, patterns or swatches.
 fn get_definition_keys(
     call: &mut dyn Call<Handle>,
     this: &Value<Handle>,
@@ -864,6 +870,10 @@ fn get_definition_keys(
         }
         Some(Value::String(class)) if class == "PatternDefinition" => {
             with_bridge(call, |bridge| pattern::definition_keys(&bridge.suites))?
+                .map_err(sdk_error("getDefinitionKeys"))?
+        }
+        Some(Value::String(class)) if class == "SwatchDefinition" => {
+            with_bridge(call, |bridge| swatch::definition_keys(&bridge.suites))?
                 .map_err(sdk_error("getDefinitionKeys"))?
         }
         _ => Vec::new(),

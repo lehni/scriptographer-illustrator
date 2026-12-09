@@ -238,7 +238,7 @@ fn pattern(suites: &Suites, key: &str) -> Option<sdk::AIPatternHandle> {
 }
 
 /// The key of `pattern`.
-fn key(suites: &Suites, pattern: sdk::AIPatternHandle) -> Result<String, sdk::ASErr> {
+pub(super) fn key(suites: &Suites, pattern: sdk::AIPatternHandle) -> Result<String, sdk::ASErr> {
     let pattern_suite = suites.pattern;
     let mut name = UnicodeString::empty(suites.unicode_string);
     check(call!(pattern_suite.GetPatternName(pattern, name.raw_mut())))?;

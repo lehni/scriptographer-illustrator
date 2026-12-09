@@ -395,6 +395,7 @@ fn is_shared(
                 ]
             }
             sdk::AIColorTag_kPattern => vec![c.p.pattern, c.p.transform],
+            sdk::AIColorTag_kCustomColor => vec![c.c.color, c.c.tint],
             _ => vec![],
         }
     };
@@ -446,8 +447,8 @@ pub fn style_props(suites: &Suites, style: &sdk::AIPathStyle) -> Map<String, Jso
     .collect()
 }
 
-/// A colour as Paper.js writes it: RGB components, `["gray", lightness]`, a gradient or a pattern.
-/// CMYK becomes RGB; spot colours aren't read yet (null).
+/// A colour as Paper.js writes it: RGB components, `["gray", lightness]`, a gradient, a pattern, or
+/// a tint of a global swatch. CMYK becomes RGB.
 pub fn color(suites: &Suites, color: &sdk::AIColor) -> Json {
     // SAFETY: the union's field is the one `kind` names.
     unsafe {
@@ -464,6 +465,9 @@ pub fn color(suites: &Suites, color: &sdk::AIColor) -> Json {
             sdk::AIColorTag_kGradient => gradient(suites, &color.c.b).unwrap_or(Json::Null),
             sdk::AIColorTag_kPattern => {
                 super::pattern::color(suites, &color.c.p).unwrap_or(Json::Null)
+            }
+            sdk::AIColorTag_kCustomColor => {
+                super::swatch::color(suites, &color.c.c).unwrap_or(Json::Null)
             }
             _ => Json::Null,
         }

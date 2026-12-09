@@ -33,7 +33,7 @@ try {
 raster.position.x += 10;
 //@expect
 true
-This image is linked to a file: call embed() first.
+Unable to change an image linked to a file: call embed() first.
 //@jsx
 var d = app.activeDocument;
 [d.placedItems.length, Math.round(d.placedItems[1].left)].join(' ')

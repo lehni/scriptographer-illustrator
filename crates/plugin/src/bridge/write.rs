@@ -29,9 +29,20 @@ pub fn write_changes(call: &mut dyn Call<Handle>, changes: &Handle) -> Result<bo
     for index in 0..call.to_number(&length)? as usize {
         let entry = handle(call.get(changes, &index.to_string())?, "change")?;
         let Value::Js(item) = call.get(&entry, "item")? else {
-            // A new definition, which the items after it may use:
             if let Value::Js(definition) = call.get(&entry, "definition")? {
-                write_definition(call, &definition)?;
+                match call.get(&definition, "key")? {
+                    // A swatch of the document's that the script changed:
+                    Value::String(key) if key.starts_with(super::swatch::PREFIX) => {
+                        let props = swatch_props(call, &definition)?;
+                        with_bridge(call, |bridge| {
+                            super::swatch::update_definition(&bridge.suites, &key, &props)
+                        })??;
+                    }
+                    // A new definition, which the items after it may use:
+                    _ => {
+                        write_definition(call, &definition)?;
+                    }
+                }
                 changed = true;
             }
             continue;
@@ -333,26 +344,37 @@ fn write_raster(
     })?
 }
 
-/// Makes the symbol definition `definition` a symbol of the document, unless it is one; its key.
-fn write_definition(call: &mut dyn Call<Handle>, definition: &Handle) -> Result<String, Error> {
+/// Makes the symbol, pattern or swatch definition `definition` one of the document, unless it is
+/// one; its key.
+pub(super) fn write_definition(
+    call: &mut dyn Call<Handle>,
+    definition: &Handle,
+) -> Result<String, Error> {
     if let Value::String(key) = call.get(definition, "key")? {
         return Ok(key);
     }
     let class = call.get(definition, "className")?;
     let class = call.to_string(&class)?;
-    let definition_item = handle(call.get(definition, "item")?, "item")?;
     let name = match call.get(definition, "name")? {
         Value::String(name) if !name.is_empty() => Some(name),
         _ => None,
     };
     let key = match class.as_str() {
+        "SwatchDefinition" => {
+            let props = swatch_props(call, definition)?;
+            with_bridge(call, |bridge| {
+                super::swatch::new_definition(&bridge.suites, &props, name.as_deref())
+            })??
+        }
         "SymbolDefinition" => {
+            let definition_item = handle(call.get(definition, "item")?, "item")?;
             let json = export(call, &definition_item)?;
             with_bridge(call, |bridge| {
                 super::symbol::new_definition(&bridge.suites, &json, name.as_deref())
             })??
         }
         "PatternDefinition" => {
+            let definition_item = handle(call.get(definition, "item")?, "item")?;
             // Illustrator repeats one cell, so it gets the cell as Paper.js's SVG export makes it:
             // the tiles that reach into it, in the order they're drawn:
             let repeat = method(call, definition, "_getRepeat", &[])?;
@@ -392,6 +414,27 @@ fn write_definition(call: &mut dyn Call<Handle>, definition: &Handle) -> Result<
     };
     call.set(definition, "key", &Value::String(key.clone()))?;
     Ok(key)
+}
+
+/// The swatch definition's colour or gradient as Paper.js JSON, and whether it's global and a spot
+/// colour.
+fn swatch_props(
+    call: &mut dyn Call<Handle>,
+    definition: &Handle,
+) -> Result<super::swatch::Props, Error> {
+    let mut json = |name: &str| -> Result<Json, Error> {
+        match call.get(definition, name)? {
+            value @ Value::Js(_) => export_value(call, value),
+            _ => Ok(Json::Null),
+        }
+    };
+    let (color, gradient) = (json("color")?, json("gradient")?);
+    Ok(super::swatch::Props {
+        color,
+        gradient,
+        global: truthy(&call.get(definition, "global")?),
+        spot: truthy(&call.get(definition, "spot")?),
+    })
 }
 
 /// The numbers of `object`'s properties `keys`.
@@ -991,6 +1034,9 @@ fn color_map(color: &sdk::AIColor) -> sdk::AIColorMap {
             };
         }
         sdk::AIColorTag_kGrayColor => map.c.g = sdk::AIGrayColorStyleMap { gray: 1 },
+        sdk::AIColorTag_kCustomColor => {
+            map.c.c = sdk::AICustomColorStyleMap { color: 1, tint: 1 };
+        }
         sdk::AIColorTag_kPattern => {
             map.c.p = sdk::AIPatternStyleMap {
                 pattern: 1,
@@ -1022,7 +1068,8 @@ fn color_map(color: &sdk::AIColor) -> sdk::AIColorMap {
 }
 
 /// A colour as Paper.js writes it: RGB components, or its type and components (`["gray", 0.5]`),
-/// a gradient, which becomes a new gradient of the document's, or a pattern of the document's.
+/// a gradient, which becomes a new gradient of the document's, a pattern of the document's, or a
+/// global swatch's tint.
 pub(super) fn color(suites: &Suites, json: &Json) -> Option<sdk::AIColor> {
     let mut values = json.as_array()?.as_slice();
     // Outside a dictionary, Paper.js names the class first:
@@ -1039,6 +1086,7 @@ pub(super) fn color(suites: &Suites, json: &Json) -> Option<sdk::AIColor> {
     match kind {
         "gradient" => return gradient(suites, components),
         "pattern" => return pattern(suites, components),
+        "swatch" => return super::swatch::swatch_color(suites, components),
         _ => {}
     }
     let number = |index: usize| components.get(index).and_then(Json::as_f64);
@@ -1480,16 +1528,10 @@ fn effects(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Vec<Json>, Erro
     };
     let mut effects = Vec::new();
     for index in 0..length {
-        let Value::Js(effect) = call.get(&list, &index.to_string())? else {
+        let effect @ Value::Js(_) = call.get(&list, &index.to_string())? else {
             continue;
         };
-        let Value::Js(export) = call.get(&effect, "exportJSON")? else {
-            continue;
-        };
-        let json = call.call(&export, &Value::Js(effect), &[])?;
-        let json = call.to_string(&json)?;
-        let json: Json = serde_json::from_str(&json)
-            .map_err(|error| Error::Script(format!("an effect's JSON: {error}")))?;
+        let json = export_value(call, effect)?;
         // At the root, Paper.js names its class first:
         effects.push(match json {
             Json::Array(mut parts) if parts.len() == 2 => parts.swap_remove(1),
@@ -1537,6 +1579,15 @@ fn export(call: &mut dyn Call<Handle>, item: &Handle) -> Result<Json, Error> {
     exported(call, &json)
 }
 
+/// A Paper.js value as JSON, as `exportJSON()` writes it, with what's shared in place of the
+/// references to it.
+pub fn export_value(call: &mut dyn Call<Handle>, value: Value<Handle>) -> Result<Json, Error> {
+    let paper = with_bridge(call, |bridge| bridge.paper.clone())?
+        .ok_or_else(|| Error::Script("the bridge has no Paper.js".into()))?;
+    let json = method(call, &paper, "exportJSON", &[value])?;
+    exported(call, &json)
+}
+
 /// Paper.js's JSON string `json` (`exportJSON()`'s) as JSON, with what's shared (gradients,
 /// symbols) in place of the references to it.
 pub fn exported(call: &mut dyn Call<Handle>, json: &Value<Handle>) -> Result<Json, Error> {
@@ -1548,6 +1599,13 @@ pub fn exported(call: &mut dyn Call<Handle>, json: &Value<Handle>) -> Result<Jso
             if dictionary.first().and_then(Json::as_str) == Some("dictionary") =>
         {
             let entries = dictionary.get(1).cloned().unwrap_or_default();
+            // A shared value exported itself is its class and its entry: `["Gradient", "#3"]`.
+            let item = match item.as_array().map(Vec::as_slice) {
+                Some([Json::String(_), Json::String(reference)]) if reference.starts_with('#') => {
+                    &entries[reference.as_str()]
+                }
+                _ => item,
+            };
             Ok(inlined(item, &entries))
         }
         _ => Ok(json),
