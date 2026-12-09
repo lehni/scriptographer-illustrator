@@ -5,6 +5,7 @@
 use illustrator_sdk as sdk;
 use serde_json::{Map, Value as Json, json};
 
+use crate::file_path::FilePath;
 use crate::suites::{MISSING, OptionalSuite, Suites, call, check};
 use crate::unicode::UnicodeString;
 
@@ -235,42 +236,4 @@ fn decode(path: &str) -> String {
         }
     }
     String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// `ai::FilePath`, which the suites take for files: a pointer to Illustrator's path, which its
-/// suite creates and destroys.
-struct FilePath {
-    raw: sdk::ai_FilePath,
-    suite: &'static sdk::AIFilePathSuite,
-    _acquired: OptionalSuite<sdk::AIFilePathSuite>,
-}
-
-impl FilePath {
-    /// The path of `text`, a file's path.
-    fn from(suites: &Suites, text: &str) -> Result<Self, sdk::ASErr> {
-        let acquired = OptionalSuite::<sdk::AIFilePathSuite>::acquire(
-            suites.basic,
-            sdk::kAIFilePathSuite,
-            sdk::kAIFilePathSuiteVersion,
-        )
-        .ok_or(MISSING)?;
-        let suite = acquired.suite;
-        let mut raw = sdk::ai_FilePath::default();
-        check(call!(suite.NewFilePath(&mut raw)))?;
-        let mut path = Self {
-            raw,
-            suite,
-            _acquired: acquired,
-        };
-        let text = UnicodeString::new(suites.unicode_string, text);
-        check(call!(suite.Set(text.raw(), 0, 0, &mut path.raw)))?;
-        Ok(path)
-    }
-}
-
-impl Drop for FilePath {
-    fn drop(&mut self) {
-        let suite = self.suite;
-        call!(suite.DeleteFilePath(&mut self.raw));
-    }
 }

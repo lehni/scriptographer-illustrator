@@ -3,6 +3,7 @@
 //! once a script ran. Adapted from VectorCraft's bridge (MIT/Apache-2.0).
 
 mod alpha;
+mod documents;
 mod keys;
 pub mod pattern;
 mod placed;
@@ -37,6 +38,10 @@ pub struct Bridge {
     pub script: u64,
     /// The host functions every project's host has.
     host: Option<Handle>,
+    /// Paper.js, whose `Project` the documents' projects are.
+    paper: Option<Handle>,
+    /// The scope scripts run in, whose project stays the active one as the bridge makes others.
+    scope: Option<Handle>,
     /// The open documents' projects.
     documents: Vec<Document>,
     /// The script effects the write-back gives art, which Illustrator draws right away by running
@@ -50,6 +55,10 @@ pub struct Bridge {
     /// The scope's view and active layer as they were when a run started: what the script
     /// changes of them goes back to Illustrator's window and current layer.
     view: view::Synced,
+    /// The document in front, which the run started in: the SDK reads and writes only the
+    /// current document, so scripts that reach other documents make them current, and this one
+    /// is current again once the run is over.
+    front: sdk::AIDocumentHandle,
 }
 
 /// An open document's project, which stays as long as the document, so the items scripts keep stay
@@ -60,6 +69,9 @@ struct Document {
     keys: Keys,
     /// Illustrator's time stamp when the project last caught up with the document.
     timestamp: Option<usize>,
+    /// Whether the run wrote changes to it, which Illustrator marks as modified only once the run
+    /// is over.
+    written: bool,
 }
 
 /// Gives `runtime` the bridge, and its scripts' effects Illustrator's live effects.
@@ -103,19 +115,27 @@ pub fn install(
         effects,
         script,
         host: Some(host),
+        paper: Some(runtime.paper().clone()),
+        scope: None,
         documents: Vec::new(),
         pending_effects: Vec::new(),
         size: None,
         current_style: serde_json::Map::new(),
         view: view::Synced::default(),
+        front: std::ptr::null_mut(),
     });
     let natives = crate::effects::natives(runtime.engine())?;
     runtime.add_natives("effects", natives)?;
+    let natives = documents::natives(runtime.engine())?;
+    runtime.add_natives("documents", natives)?;
     // Effect.add() and remove() define and forget them through the natives:
     let paper = runtime.paper().clone();
     runtime.engine().with_call(|call| {
         let effect = object(call, &paper, "Effect")?;
-        scriptographer_runtime::call_bundle(call, "watchEffects", &[Value::Js(effect)]).map(|_| ())
+        scriptographer_runtime::call_bundle(call, "watchEffects", &[Value::Js(effect)])?;
+        // `Project` gets Illustrator's documents:
+        scriptographer_runtime::call_bundle(call, "setupDocuments", &[Value::Js(paper.clone())])
+            .map(|_| ())
     })
 }
 
@@ -133,17 +153,30 @@ pub fn follow_document(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Resu
 }
 
 fn update(runtime: &mut Runtime<V8>, scope: &Scope<Handle>, reload: bool) -> Result<(), Error> {
-    let (suites, host) = {
-        let host = runtime.host().borrow();
-        let bridge = host.bridge::<Bridge>().ok_or_else(no_bridge)?;
-        (bridge.suites, bridge.host.clone().ok_or_else(no_bridge)?)
-    };
+    let suites = with(runtime, |bridge| bridge.suites).ok_or_else(no_bridge)?;
     let document_suite = suites.document;
     let mut document = std::ptr::null_mut();
     if call!(document_suite.GetDocument(&mut document)) != 0 || document.is_null() {
         return Ok(());
     }
-    forget_closed(runtime, &suites)?;
+    with(runtime, |bridge| {
+        bridge.front = document;
+        bridge.scope = Some(scope.handle().clone());
+        for document in &mut bridge.documents {
+            document.written = false;
+        }
+    });
+    // The projects' views are as large as the scope's first project's:
+    if with(runtime, |bridge| bridge.size.is_none()).unwrap_or(false) {
+        let size = runtime.engine().with_call(|call| {
+            let current = object(call, scope.handle(), "project")?;
+            let view = object(call, &current, "view")?;
+            object(call, &view, "viewSize")
+        })?;
+        with(runtime, |bridge| bridge.size = Some(size));
+    }
+    let open = open_documents(&suites);
+    forget_closed(runtime, &open)?;
     let now = timestamp(&suites);
     let known = with(runtime, |bridge| {
         bridge
@@ -153,8 +186,6 @@ fn update(runtime: &mut Runtime<V8>, scope: &Scope<Handle>, reload: bool) -> Res
             .map(|d| (d.project.clone(), d.timestamp != now))
     })
     .flatten();
-    let paper = runtime.paper().clone();
-    let global = runtime.engine().global()?;
     // Unless it reads again what changed, what changed stays to be read:
     let is_current = reload || known.as_ref().is_none_or(|(_, changed)| !changed);
     let project = match known {
@@ -164,51 +195,30 @@ fn update(runtime: &mut Runtime<V8>, scope: &Scope<Handle>, reload: bool) -> Res
             invalidate(runtime, &suites, document, &project)?;
             project
         }
-        stale => {
-            // A new document, or one whose layers changed: a new project over it.
-            let size = with(runtime, |bridge| bridge.size.clone()).flatten();
-            let (project, size) = runtime.engine().with_call(|call| {
-                let size = match size {
-                    Some(size) => size,
-                    None => {
-                        let current = object(call, scope.handle(), "project")?;
-                        let view = object(call, &current, "view")?;
-                        object(call, &view, "viewSize")?
-                    }
-                };
-                let constructor = object(call, &paper, "Project")?;
-                let copy = method(call, &size, "clone", &[])?;
-                let project = handle(call.construct(&constructor, &[copy])?, "Project")?;
-                if let Some((old, _)) = &stale {
-                    method(call, old, "remove", &[])?;
-                }
-                Ok((project, size))
-            })?;
-            with(runtime, |bridge| bridge.size = Some(size));
-            // The document's keys are there before its host gives the project its layers:
-            with(runtime, |bridge| {
-                bridge.documents.retain(|d| d.document != document);
-                bridge.documents.push(Document {
-                    document,
-                    project: project.clone(),
-                    keys: Keys::new(suites),
-                    timestamp: None,
-                });
-            });
-            runtime.engine().with_call(|call| {
-                // Its host knows its document, for the host functions:
-                let object_class = object(call, &global, "Object")?;
-                let own = handle(
-                    method(call, &object_class, "create", &[Value::Js(host.clone())])?,
-                    "host",
-                )?;
-                call.set(&own, "document", &Value::Number(document as usize as f64))?;
-                call.set(&project, "host", &Value::Js(own))?;
-                call.set(&project, "trackChanges", &Value::Bool(true))
-            })?;
-            project
-        }
+        // A new document, or one whose layers changed: a new project over it.
+        stale => runtime.engine().with_call(|call| {
+            if let Some((old, _)) = &stale {
+                method(call, old, "remove", &[])?;
+            }
+            add_project(call, document)
+        })?,
     };
+    // Every other open document has its project too, in `paper.projects`, read as the
+    // documents are now, while the user works in the one in front:
+    let missing: Vec<_> = with(runtime, |bridge| {
+        open.iter()
+            .filter(|&&open| !bridge.documents.iter().any(|d| d.document == open))
+            .copied()
+            .collect()
+    })
+    .unwrap_or_default();
+    runtime.engine().with_call(|call| {
+        for other in missing {
+            add_project(call, other)?;
+        }
+        Ok(())
+    })?;
+    bring_front(runtime);
     runtime
         .engine()
         .with_call(|call| method(call, &project, "activate", &[]).map(|_| ()))?;
@@ -229,17 +239,94 @@ fn update(runtime: &mut Runtime<V8>, scope: &Scope<Handle>, reload: bool) -> Res
     Ok(())
 }
 
-/// Lets go of the projects of documents that were closed.
-fn forget_closed(runtime: &mut Runtime<V8>, suites: &Suites) -> Result<(), Error> {
+/// Makes a project over `document`, which reads its layers through its host.
+fn add_project(
+    call: &mut dyn Call<Handle>,
+    document: sdk::AIDocumentHandle,
+) -> Result<Handle, Error> {
+    let (suites, host, paper, size, scope) = with_bridge(call, |bridge| {
+        (
+            bridge.suites,
+            bridge.host.clone(),
+            bridge.paper.clone(),
+            bridge.size.clone(),
+            bridge.scope.clone(),
+        )
+    })?;
+    let (host, paper, size) = host
+        .zip(paper)
+        .zip(size)
+        .map(|((host, paper), size)| (host, paper, size))
+        .ok_or_else(no_bridge)?;
+    // A new project becomes the active one, which the scope's stays:
+    let active = match &scope {
+        Some(scope) => call.get(scope, "project")?,
+        None => Value::Undefined,
+    };
+    let constructor = object(call, &paper, "Project")?;
+    let copy = method(call, &size, "clone", &[])?;
+    let project = handle(call.construct(&constructor, &[copy])?, "Project")?;
+    if let Value::Js(active) = active {
+        method(call, &active, "activate", &[])?;
+    }
+    // The document's keys are there before its host gives the project its layers:
+    with_bridge(call, |bridge| {
+        bridge.documents.retain(|d| d.document != document);
+        bridge.documents.push(Document {
+            document,
+            project: project.clone(),
+            keys: Keys::new(suites),
+            timestamp: None,
+            written: false,
+        });
+    })?;
+    // Its host knows its document, for the host functions:
+    let object_class = scriptographer_runtime::global_class(call, "Object")?;
+    let own = handle(
+        method(call, &object_class, "create", &[Value::Js(host)])?,
+        "host",
+    )?;
+    call.set(&own, "document", &Value::Number(document as usize as f64))?;
+    call.set(&project, "host", &Value::Js(own))?;
+    call.set(&project, "trackChanges", &Value::Bool(true))?;
+    Ok(project)
+}
+
+/// The open documents, in Illustrator's order.
+fn open_documents(suites: &Suites) -> Vec<sdk::AIDocumentHandle> {
     let list = suites.document_list;
     let mut count = 0;
     call!(list.Count(&mut count));
-    let open: Vec<sdk::AIDocumentHandle> = (0..count)
+    (0..count)
         .filter_map(|n| {
             let mut document = std::ptr::null_mut();
             (call!(list.GetNthDocument(&mut document, n)) == 0).then_some(document)
         })
-        .collect();
+        .collect()
+}
+
+/// Makes `document` Illustrator's current one, without bringing its window to the front.
+fn make_current(suites: &Suites, document: sdk::AIDocumentHandle) {
+    let document_suite = suites.document;
+    let mut current = std::ptr::null_mut();
+    call!(document_suite.GetDocument(&mut current));
+    if current != document {
+        let list = suites.document_list;
+        call!(list.Activate(document, 0));
+    }
+}
+
+/// Makes the document in front current again, after scripts reached other documents.
+fn bring_front(runtime: &Runtime<V8>) {
+    with(runtime, |bridge| {
+        if !bridge.front.is_null() {
+            make_current(&bridge.suites, bridge.front);
+        }
+    });
+}
+
+/// Lets go of the projects of documents that were closed.
+fn forget_closed(runtime: &mut Runtime<V8>, open: &[sdk::AIDocumentHandle]) -> Result<(), Error> {
     let closed: Vec<Handle> = with(runtime, |bridge| {
         let (closed, kept) = std::mem::take(&mut bridge.documents)
             .into_iter()
@@ -349,35 +436,50 @@ fn timestamp(suites: &Suites) -> Option<usize> {
     })
 }
 
-/// Writes the changes of `scope`'s project to the document.
+/// Writes the changes of the documents' projects to the documents, and what the scope's project
+/// changed of the current style and the view to Illustrator's.
 pub fn write_back(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<(), Error> {
-    let changed = runtime.engine().with_call(|call| {
-        let project = object(call, scope.handle(), "project")?;
-        // Without a document, the scope's project is none of the documents': nothing to write.
-        if !matches!(call.get(&project, "host")?, Value::Js(_)) {
-            return Ok(false);
-        }
-        write::write_back(call, &project)
-    })?;
-    // What it changed of the current style goes to Illustrator's:
-    let style = current_style(runtime, scope)?;
-    let changes: serde_json::Map<_, _> = with(runtime, |bridge| {
-        let changes = style
+    // Each document's changes, written in it while it's current, as one step of its undo:
+    let documents: Vec<_> = with(runtime, |bridge| {
+        bridge
+            .documents
             .iter()
-            .filter(|(key, value)| bridge.current_style.get(*key) != Some(value))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-        bridge.current_style = style;
-        changes
+            .map(|d| (d.document, d.project.clone()))
+            .collect()
     })
     .unwrap_or_default();
-    if !changes.is_empty() {
-        with(runtime, |bridge| {
-            write::write_current_style(&bridge.suites, &changes)
-        })
-        .transpose()?;
+    let mut changed = false;
+    for (document, project) in documents {
+        changed |= runtime
+            .engine()
+            .with_call(|call| write_project(call, document, &project))?;
     }
-    view::write(runtime, scope)?;
+    bring_front(runtime);
+    // A script that closed the document it ran in leaves the scope without a project:
+    let has_project = runtime
+        .engine()
+        .with_call(|call| Ok(matches!(call.get(scope.handle(), "project")?, Value::Js(_))))?;
+    if has_project {
+        // What it changed of the current style goes to Illustrator's:
+        let style = current_style(runtime, scope)?;
+        let changes: serde_json::Map<_, _> = with(runtime, |bridge| {
+            let changes = style
+                .iter()
+                .filter(|(key, value)| bridge.current_style.get(*key) != Some(value))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            bridge.current_style = style;
+            changes
+        })
+        .unwrap_or_default();
+        if !changes.is_empty() {
+            with(runtime, |bridge| {
+                write::write_current_style(&bridge.suites, &changes)
+            })
+            .transpose()?;
+        }
+        view::write(runtime, scope)?;
+    }
     if changed {
         let host = runtime.host().borrow();
         if let Some(bridge) = host.bridge::<Bridge>() {
@@ -389,6 +491,27 @@ pub fn write_back(runtime: &mut Runtime<V8>, scope: &Scope<Handle>) -> Result<()
     // What the project wrote is what it holds: it stays current.
     mark_current(runtime);
     Ok(())
+}
+
+/// Writes the changes of `document`'s project to it, while it's current. Whether there were any.
+fn write_project(
+    call: &mut dyn Call<Handle>,
+    document: sdk::AIDocumentHandle,
+    project: &Handle,
+) -> Result<bool, Error> {
+    let changes = handle(method(call, project, "takeChanges", &[])?, "takeChanges()")?;
+    let length = call.get(&changes, "length")?;
+    if call.to_number(&length)? > 0.0 {
+        with_bridge(call, |bridge| {
+            make_current(&bridge.suites, document);
+            if let Some(written) = bridge.documents.iter_mut().find(|d| d.document == document) {
+                written.written = true;
+            }
+        })?;
+        write::write_changes(call, &changes)
+    } else {
+        Ok(false)
+    }
 }
 
 /// The style properties of the scope's `project.currentStyle` that Illustrator's paths have, as
@@ -465,14 +588,19 @@ fn art_arg(
     }
 }
 
-/// The document of the project whose host `this` is.
+/// The document of the project whose host `this` is, made Illustrator's current one, as the SDK
+/// reads only that.
 fn this_document(
     call: &mut dyn Call<Handle>,
     this: &Value<Handle>,
 ) -> Result<sdk::AIDocumentHandle, Error> {
     match this {
         Value::Js(host) => match call.get(host, "document")? {
-            Value::Number(document) => Ok(document as usize as sdk::AIDocumentHandle),
+            Value::Number(document) => {
+                let document = document as usize as sdk::AIDocumentHandle;
+                with_bridge(call, |bridge| make_current(&bridge.suites, document))?;
+                Ok(document)
+            }
             _ => Err(Error::Script("a host without its document".into())),
         },
         _ => Err(Error::Script(
@@ -703,12 +831,13 @@ fn get_ancestor_keys(
 /// `host.getDefinition(key)`: the symbol or pattern `key` names, as Paper.js JSON.
 fn get_definition(
     call: &mut dyn Call<Handle>,
-    _this: &Value<Handle>,
+    this: &Value<Handle>,
     args: &[Value<Handle>],
 ) -> Result<Value<Handle>, Error> {
     let Some(Value::String(key)) = args.first() else {
         return Err(Error::Script("getDefinition: no key".into()));
     };
+    this_document(call, this)?;
     let json = with_bridge(call, |bridge| match key.starts_with(pattern::PREFIX) {
         true => pattern::definition(&bridge.suites, key),
         false => symbol::definition(&bridge.suites, key),
@@ -720,9 +849,10 @@ fn get_definition(
 /// `host.getDefinitionKeys(class)`: the keys of the document's symbols or patterns.
 fn get_definition_keys(
     call: &mut dyn Call<Handle>,
-    _this: &Value<Handle>,
+    this: &Value<Handle>,
     args: &[Value<Handle>],
 ) -> Result<Value<Handle>, Error> {
+    this_document(call, this)?;
     let keys = match args.first() {
         Some(Value::String(class)) if class == "SymbolDefinition" => {
             with_bridge(call, |bridge| symbol::definition_keys(&bridge.suites))?

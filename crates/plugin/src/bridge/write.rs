@@ -22,14 +22,12 @@ mod change {
     pub const PIXELS: u32 = 0x400;
 }
 
-/// Writes the changes `project` logged since the last call to the document. Whether there were
-/// any.
-pub fn write_back(call: &mut dyn Call<Handle>, project: &Handle) -> Result<bool, Error> {
-    let changes = handle(method(call, project, "takeChanges", &[])?, "takeChanges()")?;
-    let length = call.get(&changes, "length")?;
+/// Writes `changes`, which a project logged, to the current document. Whether there were any.
+pub fn write_changes(call: &mut dyn Call<Handle>, changes: &Handle) -> Result<bool, Error> {
+    let length = call.get(changes, "length")?;
     let mut changed = false;
     for index in 0..call.to_number(&length)? as usize {
-        let entry = handle(call.get(&changes, &index.to_string())?, "change")?;
+        let entry = handle(call.get(changes, &index.to_string())?, "change")?;
         let Value::Js(item) = call.get(&entry, "item")? else {
             // A new definition, which the items after it may use:
             if let Value::Js(definition) = call.get(&entry, "definition")? {

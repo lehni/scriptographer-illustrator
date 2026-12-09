@@ -10,6 +10,7 @@ mod dialogs;
 mod dropdown;
 mod effects;
 mod egui_view;
+mod file_path;
 mod folders;
 mod keys;
 mod log;
